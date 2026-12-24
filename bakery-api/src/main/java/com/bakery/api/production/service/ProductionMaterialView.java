@@ -37,7 +37,7 @@ public class ProductionMaterialView {
     @SuppressWarnings("unchecked")
     public Materials materials(UUID prId) {
         ProductionRequest pr = requestRepository.findById(prId).orElseThrow(() -> new ResourceNotFoundException("ProductionRequest", prId));
-        Warehouse wip = roles.workInProgress();
+        Warehouse wip = roles.wipFor(pr);
         Map<UUID, BigDecimal> needed = new LinkedHashMap<>();
         Map<UUID, Item> items = new LinkedHashMap<>();
         needs.forRequest(pr, false).forEach((id, n) -> { needed.put(id, n.qty()); items.put(id, n.item()); });
@@ -72,7 +72,7 @@ public class ProductionMaterialView {
     /** Đã dùng = Σ OUT từ kho bảng tạm gắn phiếu × giá lô; hư hỏng = Σ amount của WRITE_OFF gắn phiếu. */
     @Transactional(readOnly = true)
     public MaterialCost cost(UUID prId) {
-        Warehouse wip = roles.workInProgress();
+        Warehouse wip = roles.wipFor(requestRepository.findById(prId).orElseThrow(() -> new ResourceNotFoundException("ProductionRequest", prId)));
         BigDecimal used = scalar("SELECT COALESCE(SUM(m.qty * l.unit_cost), 0) FROM stock_movement m JOIN stock_lot l ON l.id = m.lot_id "
                 + "WHERE m.ref_id = :p AND m.ref_type = 'PRODUCTION_REQUEST' AND m.movement_type = 'OUT' AND l.warehouse_id = :w", prId, wip.getId());
         BigDecimal damaged = scalar("SELECT COALESCE(SUM(rl.amount), 0) FROM inventory_request_line rl JOIN inventory_request r ON r.id = rl.inventory_request_id "

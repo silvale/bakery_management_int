@@ -52,6 +52,27 @@ public class Warehouse extends BaseEntity {
     @Column(name = "is_work_in_progress", nullable = false)
     private boolean workInProgress;
 
+    /** 28: phiếu PURCHASE vào kho này đi luồng nhiều cấp; chỉ bật được khi kho nhận NCC. */
+    @Column(name = "purchase_workflow", nullable = false)
+    private boolean purchaseWorkflow;
+
+    /** 28: kho bộ phận (gia công / đóng gói); null = không phải bộ phận. Có giá trị thì bắt buộc kho lấy + kho ra. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "processing_kind", length = 20)
+    private ProcessingKind processingKind;
+
+    @ManyToOne
+    @JoinColumn(name = "processing_source_id")
+    private Warehouse processingSource;
+
+    @ManyToOne
+    @JoinColumn(name = "processing_output_id")
+    private Warehouse processingOutput;
+
+    /** 28: kho "Hàng chờ trả" của phiếu trả NCC (tối đa một kho). */
+    @Column(name = "is_return_hold", nullable = false)
+    private boolean returnHold;
+
     @Column(name = "sort_order", nullable = false)
     private int sortOrder;
 
@@ -69,6 +90,10 @@ public class Warehouse extends BaseEntity {
             case SALES_POINT -> salesPoint;
             case EXPORT_EXTERNAL -> canExportExternal;
             case WORK_IN_PROGRESS -> workInProgress;
+            case PURCHASE_WORKFLOW -> purchaseWorkflow;
+            case PROCESSING -> processingKind == ProcessingKind.PROCESSING;
+            case PACKING -> processingKind == ProcessingKind.PACKING;
+            case RETURN_HOLD -> returnHold;
         };
     }
 

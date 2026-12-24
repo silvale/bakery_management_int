@@ -189,8 +189,7 @@ public class ProductionIngredientService {
 
         String dateStr = LocalDate.now().format(DATE_FMT);
         String codePrefix = "PO-" + dateStr + "-";
-        long count = inventoryRequestRepository.countByCodeStartingWith(codePrefix);
-        request.setCode(codePrefix + String.format("%03d", count + 1));
+        request.setCode(inventoryRequestRepository.nextCode(codePrefix));
 
         InventoryRequest saved = inventoryRequestRepository.save(request);
 
@@ -302,8 +301,7 @@ public class ProductionIngredientService {
         // Auto-generate code: TR-YYYYMMDD-NNN
         String dateStr = LocalDate.now().format(DATE_FMT);
         String codePrefix = "TR-" + dateStr + "-";
-        long count = inventoryRequestRepository.countByCodeStartingWith(codePrefix);
-        request.setCode(codePrefix + String.format("%03d", count + 1));
+        request.setCode(inventoryRequestRepository.nextCode(codePrefix));
 
         InventoryRequest saved = inventoryRequestRepository.save(request);
 

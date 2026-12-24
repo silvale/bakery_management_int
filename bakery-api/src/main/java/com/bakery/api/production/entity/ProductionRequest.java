@@ -50,6 +50,12 @@ public class ProductionRequest extends BaseEntity {
     @Column(name = "note", length = 500)
     private String note;
 
+    /** 28: phiếu gia công của Bộ phận Gia công (null = phiếu SX của bếp, dùng kho bảng tạm như 24). */
+    @org.hibernate.envers.Audited(targetAuditMode = org.hibernate.envers.RelationTargetAuditMode.NOT_AUDITED)
+    @jakarta.persistence.ManyToOne(fetch = jakarta.persistence.FetchType.LAZY)
+    @jakarta.persistence.JoinColumn(name = "processing_warehouse_id")
+    private com.bakery.api.master.entity.Warehouse processingWarehouse;
+
     /** 20/D7: bếp trưởng xác nhận đóng phiếu SEMI (mọi dòng xong, bảng tạm về 0). */
     @NotAudited
     @Column(name = "closed_at")

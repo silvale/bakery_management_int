@@ -43,21 +43,36 @@ public final class ProductionPoolDto {
     public record Doc(UUID id, String code, String type, String status, LocalDate requestDate,
                       Ref sourceWarehouse, Ref targetWarehouse, String pickReason, String note,
                       Ref productionRequest, UUID sessionId, String createdBy, Instant createdAt,
-                      String receivedBy, LocalDate receivedDate, List<DocLine> lines, BigDecimal totalAmount) {
+                      String receivedBy, LocalDate receivedDate, List<DocLine> lines, BigDecimal totalAmount,
+                      String pickSubmittedBy, Instant pickSubmittedAt,
+                      String createdByName, String sendBackNote, List<String> allowedActions) {
+
+        /** 28/BE-14, BE-16: chỉ {@code GET /processing/production/{id}} điền; chỗ khác null. */
+        public Doc withExtras(String createdByName, String sendBackNote, List<String> allowedActions) {
+            return new Doc(id, code, type, status, requestDate, sourceWarehouse, targetWarehouse, pickReason, note, productionRequest,
+                    sessionId, createdBy, createdAt, receivedBy, receivedDate, lines, totalAmount, pickSubmittedBy, pickSubmittedAt,
+                    createdByName, sendBackNote, allowedActions);
+        }
 
         /** {@code seeStock}: user xem được tồn kho nguồn (24/§5.8); không thì không lộ tag Thiếu. */
         public static Doc from(InventoryRequest e, boolean seeCost, boolean seeStock) {
-            List<DocLine> lines = e.getLines().stream().map(l -> line(l, seeCost, seeStock)).toList();
+            return from(e, e.getLines(), seeCost, seeStock);
+        }
+
+        /** {@code srcLines}: các dòng được phép thấy (NV Xử lý chỉ thấy dòng NL của mình, 28/D31). */
+        public static Doc from(InventoryRequest e, List<InventoryRequestLine> srcLines, boolean seeCost, boolean seeStock) {
+            List<DocLine> lines = srcLines.stream().map(l -> line(l, seeCost, seeStock)).toList();
             BigDecimal total = null;
             if (seeCost) {
-                total = e.getLines().stream().map(InventoryRequestLine::getAmount)
+                total = srcLines.stream().map(InventoryRequestLine::getAmount)
                         .filter(java.util.Objects::nonNull).reduce(BigDecimal.ZERO, BigDecimal::add);
             }
             return new Doc(e.getId(), e.getCode(), e.getRequestType().name(), e.getApprovalStatus().name(), e.getRequestDate(),
                     Ref.of(e.getSourceWarehouse()), Ref.of(e.getTargetWarehouse()), e.getPickReason(), e.getNote(),
                     e.getProductionRequest() == null ? null
                             : new Ref(e.getProductionRequest().getId(), e.getProductionRequest().getCode(), null),
-                    e.getSessionId(), e.getCreatedBy(), e.getCreatedAt(), e.getReceivedBy(), e.getReceivedDate(), lines, total);
+                    e.getSessionId(), e.getCreatedBy(), e.getCreatedAt(), e.getReceivedBy(), e.getReceivedDate(), lines, total,
+                    e.getPickSubmittedBy(), e.getPickSubmittedAt(), null, null, null);
         }
 
         private static DocLine line(InventoryRequestLine l, boolean seeCost, boolean seeStock) {

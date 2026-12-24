@@ -18,4 +18,6 @@ public record InventoryRequestLineRequest(
         /** ADJUSTMENT: số đếm thực tế (≥ 0). BE tự tính quantity = countedQty − tồn hệ thống, bỏ qua quantity FE gửi. */
         BigDecimal countedQty,
         /** ADJUSTMENT: mã lý do trong code_value ADJUSTMENT_REASON; OTHER bắt buộc có note. */
-        String reasonCode) {}
+        String reasonCode,
+        /** 28: TRANSFER / EXPORT xuất từ kho thuộc Kho Tổng: true = xuất hàng lẻ (lô không quy cách), thay cho packagingId. */
+        Boolean loose) {}

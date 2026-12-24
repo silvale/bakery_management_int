@@ -27,6 +27,11 @@ public class InventoryRequestResponse extends BaseResponse {
     private String note;
     private List<InventoryRequestLineResponse> lines;
 
+    /** 28: trạng thái luồng nhiều cấp (null = phiếu thường). */
+    private String flowStatus;
+    /** 28: phiếu nhập Kho Tổng mà user không có PURCHASE_FLOW:PRICE → supplier null (theo PURCHASE_FLOW:SUPPLIER_VIEW, 28/BE-14). */
+    private boolean supplierHidden;
+
     /** DELIVERED | PENDING | OVERDUE | null (REJECTED hoặc không phải PURCHASE). Tính khi trả, không lưu. */
     private String deliveryStatus;
     /** UNPAID | PAID | null (không phải PURCHASE). */

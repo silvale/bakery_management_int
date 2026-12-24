@@ -23,7 +23,7 @@ class WarehouseServiceTest {
 
     private static WarehouseRequest req(String code, WarehouseKind kind, Boolean receive, Boolean prod, Boolean semi,
                                         Boolean hold, Boolean sales, Boolean export) {
-        return new WarehouseRequest(code, "x", null, kind, receive, prod, semi, hold, sales, export, null, null, null);
+        return new WarehouseRequest(code, "x", null, kind, receive, prod, semi, hold, sales, export, null, null, null, null, null, null, null, null);
     }
 
     private static WarehouseRequest sameCode(String code) { return req(code, null, null, null, null, null, null, null); }
@@ -196,5 +196,84 @@ class WarehouseServiceTest {
         assertThat(WarehouseService.canSeeExportTargets(false, true, true)).isTrue();
         assertThat(WarehouseService.canSeeExportTargets(false, true, false)).isFalse();    // có quyền xem nhưng không gán kho xuất ngoài
         assertThat(WarehouseService.canSeeExportTargets(false, false, true)).isFalse();    // gán kho nhưng không có INVENTORY_REQUESTS:VIEW
+    }
+
+    // ── 28/BE-1: bộ phận, hàng chờ trả, nhập nhiều cấp ──────────────────────
+
+    private static Config dept(com.bakery.api.master.entity.ProcessingKind k) {
+        return new Config(WarehouseKind.INTERNAL, false, false, false, false, false, false, false, false, k, false);
+    }
+
+    private static Warehouse withId(String code) {
+        Warehouse w = wh(code);
+        w.setId(java.util.UUID.randomUUID());
+        return w;
+    }
+
+    @Test void departmentWithoutSourceOrOutputIsRejected() {
+        Config c = dept(com.bakery.api.master.entity.ProcessingKind.PROCESSING);
+        Warehouse self = withId("GC"), src = withId("TONG");
+        assertThat(WarehouseService.processingLinkBlocker(c, self, null, withId("TC"))).contains("kho lấy hàng");
+        assertThat(WarehouseService.processingLinkBlocker(c, self, src, null)).contains("kho nhận hàng");
+        assertThat(WarehouseService.processingLinkBlocker(c, self, src, withId("TC"))).isNull();
+        assertThat(WarehouseService.processingLinkBlocker(c, self, self, withId("TC"))).contains("khác chính kho bộ phận");
+    }
+
+    @Test void departmentSourceCannotBeAnotherDepartmentOrReturnHold() {
+        Config c = dept(com.bakery.api.master.entity.ProcessingKind.PACKING);
+        Warehouse other = withId("GC");
+        other.setProcessingKind(com.bakery.api.master.entity.ProcessingKind.PROCESSING);
+        assertThat(WarehouseService.processingLinkBlocker(c, withId("DG"), other, withId("TC"))).contains("không dùng làm kho lấy");
+        Warehouse hold = withId("HCT");
+        hold.setReturnHold(true);
+        assertThat(WarehouseService.processingLinkBlocker(c, withId("DG"), withId("TONG"), hold)).contains("không dùng làm kho lấy");
+    }
+
+    @Test void departmentCannotEnableAnotherRole() {
+        Config withSemi = new Config(WarehouseKind.INTERNAL, false, false, true, false, false, false, false, false,
+                com.bakery.api.master.entity.ProcessingKind.PROCESSING, false);
+        assertThat(WarehouseService.processingBlocker(withSemi)).isEqualTo("Kho bộ phận không được bật việc nào khác");
+        Config withWip = new Config(WarehouseKind.INTERNAL, false, false, false, false, false, false, true, false,
+                com.bakery.api.master.entity.ProcessingKind.PACKING, false);
+        assertThat(WarehouseService.processingBlocker(withWip)).isNotNull();
+        assertThat(WarehouseService.processingBlocker(dept(com.bakery.api.master.entity.ProcessingKind.PACKING))).isNull();
+    }
+
+    @Test void twoReturnHoldWarehousesAreRejected() {
+        Config hold = new Config(WarehouseKind.INTERNAL, false, false, false, false, false, false, false, false, null, true);
+        Config off = dept(null);
+        assertThat(WarehouseService.returnHoldChangeBlocker(off, hold, true)).isEqualTo("Đã có kho Hàng chờ trả");
+        assertThat(WarehouseService.returnHoldChangeBlocker(off, hold, false)).isNull();
+        assertThat(WarehouseService.returnHoldChangeBlocker(hold, hold, true)).isNull();   // sửa chính kho đó
+    }
+
+    @Test void returnHoldCannotEnableAnotherRole() {
+        Config bad = new Config(WarehouseKind.INTERNAL, true, false, false, false, false, false, false, false, null, true);
+        assertThat(WarehouseService.returnHoldBlocker(bad)).isEqualTo("Kho Hàng chờ trả không được bật việc nào khác");
+    }
+
+    @Test void externalWarehouseCannotBeDepartmentOrReturnHold() {
+        Config ext = new Config(WarehouseKind.EXTERNAL, false, false, false, false, false, false, false, false,
+                com.bakery.api.master.entity.ProcessingKind.PROCESSING, false);
+        assertThat(WarehouseService.externalBlocker(ext)).isNotNull();
+        assertThat(WarehouseService.externalBlocker(new Config(WarehouseKind.EXTERNAL, false, false, false, false, false, false, false, false, null, true))).isNotNull();
+    }
+
+    @Test void purchaseWorkflowNeedsReceivePurchase() {
+        Config bad = new Config(WarehouseKind.INTERNAL, false, false, false, false, false, false, false, true, null, false);
+        Config ok = new Config(WarehouseKind.INTERNAL, true, false, false, false, false, false, false, true, null, false);
+        assertThat(WarehouseService.purchaseWorkflowBlocker(bad)).contains("Nhận NCC");
+        assertThat(WarehouseService.purchaseWorkflowBlocker(ok)).isNull();
+    }
+
+    @Test void wipCannotBeDepartment() {
+        Config c = new Config(WarehouseKind.INTERNAL, false, false, false, false, false, false, true, false,
+                com.bakery.api.master.entity.ProcessingKind.PROCESSING, false);
+        assertThat(WarehouseService.wipBlocker(c, java.util.UUID.randomUUID())).isEqualTo("Kho bảng tạm không được bật việc nào khác");
+    }
+
+    @Test void cannotDeleteWarehouseUsedByDepartment() {
+        assertThat(WarehouseService.processingRefBlocker(2)).contains("2 bộ phận");
+        assertThat(WarehouseService.processingRefBlocker(0)).isNull();
     }
 }

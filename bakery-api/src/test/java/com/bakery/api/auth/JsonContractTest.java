@@ -148,4 +148,38 @@ class JsonContractTest {
         assertThat(req.sortOrder()).isEqualTo(7);
         assertThat(req.canStoreSemi()).isNull();   // không gửi = giữ nguyên
     }
+
+    @Test
+    void warehouseKhoTongFieldsUseSpecNames() throws Exception {   // 28/BE-1
+        var r = new com.bakery.api.master.dto.WarehouseResponse();
+        r.setPurchaseWorkflow(true);
+        r.setReturnHold(true);
+        r.setProcessingKind(com.bakery.api.master.entity.ProcessingKind.PACKING);
+        r.setProcessingSource(new com.bakery.api.master.dto.WarehouseResponse.WarehouseRef(java.util.UUID.randomUUID(), "TONG", "Kho Lưu trữ"));
+        JsonNode n = json(r);
+        assertThat(n.get("isPurchaseWorkflow").asBoolean()).isTrue();
+        assertThat(n.get("isReturnHold").asBoolean()).isTrue();
+        assertThat(n.get("processingKind").asText()).isEqualTo("PACKING");
+        assertThat(n.get("processingSource").get("code").asText()).isEqualTo("TONG");
+        assertThat(n.has("processingOutput")).isTrue();
+        for (String f : List.of("purchaseWorkflow", "returnHold")) assertThat(n.has(f)).as(f).isFalse();
+
+        var req = mapper.readValue("{\"code\":\"K\",\"name\":\"x\",\"isPurchaseWorkflow\":true,\"isReturnHold\":false,"
+                + "\"processingKind\":\"PROCESSING\",\"processingSourceId\":\"" + java.util.UUID.randomUUID() + "\"}",
+                com.bakery.api.master.dto.WarehouseRequest.class);
+        assertThat(req.isPurchaseWorkflow()).isTrue();
+        assertThat(req.isReturnHold()).isFalse();
+        assertThat(req.processingKind()).isEqualTo(com.bakery.api.master.entity.ProcessingKind.PROCESSING);
+        assertThat(req.processingSourceId()).isNotNull();
+        assertThat(req.processingOutputId()).isNull();
+    }
+
+    @Test
+    void itemResponseCarriesRepackPackaging() throws Exception {   // 28/BE-1
+        var r = new com.bakery.api.master.dto.ItemResponse();
+        r.setRepackPackaging(new com.bakery.api.master.dto.ItemResponse.RepackPackaging(java.util.UUID.randomUUID(), "Bao", new java.math.BigDecimal("10")));
+        JsonNode n = json(r);
+        assertThat(n.get("repackPackaging").get("name").asText()).isEqualTo("Bao");
+        assertThat(n.get("repackPackaging").get("qtyPerPack").decimalValue()).isEqualByComparingTo("10");
+    }
 }

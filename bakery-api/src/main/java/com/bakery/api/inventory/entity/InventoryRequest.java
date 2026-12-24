@@ -41,6 +41,8 @@ import lombok.Setter;
 @Getter
 @Setter
 @Audited
+// 28/BE-13: lý do từ chối vào _HIS (cột đã có từ V25) để lịch sử các bước ghi được ghi chú
+@org.hibernate.envers.AuditOverride(forClass = BaseEntity.class, name = "rejectedReason", isAudited = true)
 @Entity
 @Table(name = "inventory_request")
 public class InventoryRequest extends BaseEntity {
@@ -113,6 +115,41 @@ public class InventoryRequest extends BaseEntity {
     @NotAudited
     @Column(name = "session_id")
     private java.util.UUID sessionId;
+
+    /** 28: trạng thái riêng của phiếu nhập nhiều cấp (null = phiếu thường, dùng approval_status). */
+    @Column(name = "flow_status", length = 30)
+    private String flowStatus;
+
+    /** 28: bước đang chờ lúc bị từ chối; "Gửi lại" quay về bước này. */
+    @Column(name = "rejected_step", length = 30)
+    private String rejectedStep;
+
+    /** 28: phiếu giao bù → phiếu gốc. */
+    @Audited(targetAuditMode = RelationTargetAuditMode.NOT_AUDITED)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "refill_of_id")
+    private InventoryRequest refillOf;
+
+    /** 28: NV Xử lý gửi số thực lấy của phiếu lấy NL bộ phận, chờ QL duyệt. */
+    @Column(name = "pick_submitted_by", length = 100)
+    private String pickSubmittedBy;
+
+    @Column(name = "pick_submitted_at")
+    private Instant pickSubmittedAt;
+
+    /** 28: phiếu trả → phiếu nhập gốc. */
+    @Audited(targetAuditMode = RelationTargetAuditMode.NOT_AUDITED)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "return_of_id")
+    private InventoryRequest returnOf;
+
+    /** 28: DEFECT | WRONG_BRAND. */
+    @Column(name = "return_group", length = 20)
+    private String returnGroup;
+
+    /** 28: tiền NCC hoàn lại của phiếu trả. */
+    @Column(name = "refund_amount", precision = 18, scale = 2)
+    private java.math.BigDecimal refundAmount;
 
     /** Đặt ở @PrePersist vì phiếu sinh từ generate-purchase không đi qua beforeCreate. */
     @PrePersist

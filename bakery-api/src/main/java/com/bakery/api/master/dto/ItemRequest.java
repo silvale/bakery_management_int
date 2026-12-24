@@ -72,4 +72,7 @@ public record ItemRequest(
          */
         BigDecimal recipeYieldQuantity,
 
-        @Valid List<RecipeLineRequest> recipeLines) {}
+        @Valid List<RecipeLineRequest> recipeLines,
+
+        /** 28/D44: quy cách đóng gói quy định, phải thuộc quy cách của mặt hàng. null = bỏ (gửi lại đủ như kho mặc định). */
+        UUID repackPackagingId) {}

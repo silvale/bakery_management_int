@@ -12,6 +12,7 @@ import com.bakery.api.auth.service.AccessScope;
 import com.bakery.api.master.dto.WarehouseRefResponse;
 import com.bakery.api.master.dto.WarehouseRequest;
 import com.bakery.api.master.dto.WarehouseResponse;
+import com.bakery.api.master.entity.ProcessingKind;
 import com.bakery.api.master.entity.Store;
 import com.bakery.api.master.entity.Warehouse;
 import com.bakery.api.master.entity.WarehouseKind;
@@ -57,14 +58,22 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
 
     /** Cấu hình kho sau khi sửa. */
     record Config(WarehouseKind kind, boolean receive, boolean production, boolean semi,
-                  boolean hold, boolean sales, boolean export, boolean wip) {
+                  boolean hold, boolean sales, boolean export, boolean wip,
+                  boolean purchaseWorkflow, ProcessingKind processingKind, boolean returnHold) {
+
+        /** Cấu hình trước 28 (không nhập nhiều cấp, không bộ phận, không hàng chờ trả). */
+        Config(WarehouseKind kind, boolean receive, boolean production, boolean semi,
+               boolean hold, boolean sales, boolean export, boolean wip) {
+            this(kind, receive, production, semi, hold, sales, export, wip, false, null, false);
+        }
 
         static Config of(Warehouse e) {
             return new Config(e.getKind(), e.isCanReceivePurchase(), e.isProductionSource(), e.isCanStoreSemi(),
-                    e.isDeliveryHold(), e.isSalesPoint(), e.isCanExportExternal(), e.isWorkInProgress());
+                    e.isDeliveryHold(), e.isSalesPoint(), e.isCanExportExternal(), e.isWorkInProgress(),
+                    e.isPurchaseWorkflow(), e.getProcessingKind(), e.isReturnHold());
         }
 
-        /** Áp request lên cấu hình hiện có; trường null giữ nguyên. */
+        /** Áp request lên cấu hình hiện có; cờ null giữ nguyên, {@code processingKind} gửi lại đủ (null = không phải bộ phận). */
         static Config apply(Config c, WarehouseRequest r) {
             return new Config(
                     r.kind() != null ? r.kind() : c.kind,
@@ -74,13 +83,21 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
                     r.isDeliveryHold() != null ? r.isDeliveryHold() : c.hold,
                     r.isSalesPoint() != null ? r.isSalesPoint() : c.sales,
                     r.canExportExternal() != null ? r.canExportExternal() : c.export,
-                    r.isWorkInProgress() != null ? r.isWorkInProgress() : c.wip);
+                    r.isWorkInProgress() != null ? r.isWorkInProgress() : c.wip,
+                    r.isPurchaseWorkflow() != null ? r.isPurchaseWorkflow() : c.purchaseWorkflow,
+                    r.processingKind(),
+                    r.isReturnHold() != null ? r.isReturnHold() : c.returnHold);
         }
 
-        boolean anyRole() { return receive || production || semi || hold || sales || export || wip; }
+        /** Sáu việc vận hành của 22. */
+        boolean workFlags() { return receive || production || semi || hold || sales || export; }
+        boolean anyRole() { return anyOtherThanWip() || wip; }
         /** Có việc nào ngoài bảng tạm. */
-        boolean anyOtherThanWip() { return receive || production || semi || hold || sales || export; }
+        boolean anyOtherThanWip() { return workFlags() || purchaseWorkflow || processingKind != null || returnHold; }
     }
+
+    /** Cấu hình "trước" của kho đang tạo. */
+    static final Config NEW_WAREHOUSE = new Config(WarehouseKind.INTERNAL, false, false, false, false, false, false, false);
 
     /** Số liệu từ DB mà quy tắc cần. */
     record Facts(boolean hasStockOrRequests, long ingredientsHere, long semiHere,
@@ -125,6 +142,58 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
         if (after.wip() && !before.wip() && otherWipInStore) return "Cửa hàng này đã có kho bảng tạm";
         if (before.wip() && !after.wip() && stockLots > 0) return "Không tắt được Bảng tạm: kho còn " + stockLots + " lô tồn";
         return null;
+    }
+
+    /** 28: Nhập nhiều cấp chỉ bật được khi kho có Nhận NCC. */
+    static String purchaseWorkflowBlocker(Config after) {
+        return after.purchaseWorkflow() && !after.receive() ? "Chỉ bật Nhập nhiều cấp khi kho có việc Nhận NCC" : null;
+    }
+
+    /** 28: kho bộ phận không bật việc nào khác, không bảng tạm. */
+    static String processingBlocker(Config after) {
+        if (after.processingKind() == null) return null;
+        if (after.workFlags() || after.purchaseWorkflow() || after.returnHold() || after.wip()) {
+            return "Kho bộ phận không được bật việc nào khác";
+        }
+        return null;
+    }
+
+    /** 28: kho bộ phận phải có kho lấy hàng và kho nhận hàng, khác chính nó, là kho thường (không bộ phận / hàng chờ trả / bảng tạm / nơi nhận ngoài). */
+    static String processingLinkBlocker(Config after, Warehouse self, Warehouse source, Warehouse output) {
+        if (after.processingKind() == null) return null;
+        if (source == null || output == null) return "Kho bộ phận phải chọn kho lấy hàng và kho nhận hàng";
+        if (sameWarehouse(self, source) || sameWarehouse(self, output)) {
+            return "Kho lấy hàng và kho nhận hàng phải khác chính kho bộ phận";
+        }
+        for (Warehouse w : new Warehouse[] {source, output}) {
+            if (w.isExternal() || w.getProcessingKind() != null || w.isReturnHold() || w.isWorkInProgress()) {
+                return "Kho " + w.getName() + " không dùng làm kho lấy / kho nhận hàng của bộ phận";
+            }
+        }
+        return null;
+    }
+
+    private static boolean sameWarehouse(Warehouse a, Warehouse b) {
+        return a == b || (a.getId() != null && a.getId().equals(b.getId()));
+    }
+
+    /** 28: kho Hàng chờ trả không bật việc nào khác (và là nội bộ, do {@link #externalBlocker}). */
+    static String returnHoldBlocker(Config after) {
+        if (!after.returnHold()) return null;
+        if (after.workFlags() || after.purchaseWorkflow() || after.processingKind() != null || after.wip()) {
+            return "Kho Hàng chờ trả không được bật việc nào khác";
+        }
+        return null;
+    }
+
+    /** 28: tối đa một kho Hàng chờ trả. */
+    static String returnHoldChangeBlocker(Config before, Config after, boolean otherReturnHold) {
+        return after.returnHold() && !before.returnHold() && otherReturnHold ? "Đã có kho Hàng chờ trả" : null;
+    }
+
+    /** 28: kho đang là kho lấy / nhận hàng của bộ phận thì không xóa. */
+    static String processingRefBlocker(long refs) {
+        return refs > 0 ? "Không xóa được kho: còn " + refs + " bộ phận dùng kho này làm kho lấy / nhận hàng" : null;
     }
 
     /** Tắt rời Bán hàng / Bánh chờ giao: chỉ chuyển sang kho khác, không tắt (kho đang giữ việc mà tắt đi). */
@@ -192,6 +261,9 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
                     after.wip() && !before.wip() && storeId != null && repository.existsOtherWip(storeId, id),
                     before.wip() && !after.wip() ? repository.countStockLots(id) : 0);
         }
+        if (blocked == null) {
+            blocked = returnHoldChangeBlocker(before, after, after.returnHold() && !before.returnHold() && repository.existsOtherReturnHold(id));
+        }
         if (blocked != null) throw new IllegalStateException(blocked);
         transferSingletons(e, after);
         return super.update(id, request);
@@ -207,6 +279,7 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
                 repository.countItemsByDefaultWarehouse(id),
                 others.stream().anyMatch(Warehouse::isProductionSource),
                 others.stream().anyMatch(Warehouse::isCanReceivePurchase));
+        if (blocked == null) blocked = processingRefBlocker(repository.countProcessingRefs(id));
         if (blocked != null) throw new IllegalStateException(blocked);
         super.delete(id);
     }
@@ -227,6 +300,7 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
         if (m == null && c.wip() && e.getStore() != null && repository.existsOtherWip(e.getStore().getId(), null)) {
             m = "Cửa hàng này đã có kho bảng tạm";
         }
+        if (m == null) m = returnHoldChangeBlocker(NEW_WAREHOUSE, c, c.returnHold() && repository.existsOtherReturnHold(null));
         if (m != null) throw new IllegalStateException(m);
         transferSingletons(e, c);
     }
@@ -254,7 +328,23 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
         e.setStore(req.storeId() == null ? null : storeRepository.findById(req.storeId())
                 .orElseThrow(() -> new IllegalArgumentException("Cửa hàng không tồn tại")));
         m = wipBlocker(c, req.storeId());
+        if (m == null) m = purchaseWorkflowBlocker(c);
+        if (m == null) m = processingBlocker(c);
+        if (m == null) m = returnHoldBlocker(c);
+        e.setPurchaseWorkflow(c.purchaseWorkflow());
+        e.setReturnHold(c.returnHold());
+        e.setProcessingKind(c.processingKind());
+        Warehouse source = c.processingKind() == null ? null : findOrFail(req.processingSourceId(), "Kho lấy hàng");
+        Warehouse output = c.processingKind() == null ? null : findOrFail(req.processingOutputId(), "Kho nhận hàng");
+        if (m == null) m = processingLinkBlocker(c, e, source, output);
         if (m != null) throw new IllegalStateException(m);
+        e.setProcessingSource(source);
+        e.setProcessingOutput(output);
+    }
+
+    private Warehouse findOrFail(UUID id, String label) {
+        if (id == null) return null;
+        return repository.findById(id).orElseThrow(() -> new IllegalArgumentException(label + " không tồn tại"));
     }
 
     /** Bật Bán hàng / Bánh chờ giao cho kho này thì tắt ở kho đang giữ, trong cùng transaction (flush trước vì unique index). */
@@ -375,6 +465,10 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
         return toResponse(e, countsIfAllowed());
     }
 
+    private static WarehouseResponse.WarehouseRef ref(Warehouse w) {
+        return w == null ? null : new WarehouseResponse.WarehouseRef(w.getId(), w.getCode(), w.getName());
+    }
+
     private WarehouseResponse toResponse(Warehouse e, Counts counts) {
         WarehouseResponse r = new WarehouseResponse();
         r.applyFrom(e);
@@ -389,6 +483,11 @@ public class WarehouseService extends AbstractBakeryAdminService<Warehouse, Ware
         r.setSalesPoint(e.isSalesPoint());
         r.setCanExportExternal(e.isCanExportExternal());
         r.setWorkInProgress(e.isWorkInProgress());
+        r.setPurchaseWorkflow(e.isPurchaseWorkflow());
+        r.setReturnHold(e.isReturnHold());
+        r.setProcessingKind(e.getProcessingKind());
+        r.setProcessingSource(ref(e.getProcessingSource()));
+        r.setProcessingOutput(ref(e.getProcessingOutput()));
         r.setSortOrder(e.getSortOrder());
         Store st = e.getStore();
         if (st != null) r.setStore(new WarehouseResponse.StoreRef(st.getId(), st.getCode(), st.getName(), st.getSortOrder()));
