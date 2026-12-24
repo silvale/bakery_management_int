@@ -62,4 +62,38 @@ class WarehouseRolesTest {
         ext.setKind(WarehouseKind.EXTERNAL);   // dù lỡ cờ bật (DB đã CHECK), đọc vẫn bỏ qua
         assertThat(WarehouseRoles.filter(List.of(ext), WarehouseRole.RECEIVE_PURCHASE)).isEmpty();
     }
+
+    // ── 28/BE-1 ─────────────────────────────────────────────────────────────
+
+    @Test void khoTongGroupIsWarehousesSharingTheStoreOfFirstPurchaseWorkflow() {
+        com.bakery.api.master.entity.Store group = new com.bakery.api.master.entity.Store();
+        group.setId(java.util.UUID.randomUUID());
+        com.bakery.api.master.entity.Store other = new com.bakery.api.master.entity.Store();
+        other.setId(java.util.UUID.randomUUID());
+        Warehouse tong = wh("TONG", 60, true, false, false, false, false, false);
+        tong.setPurchaseWorkflow(true);
+        tong.setStore(group);
+        Warehouse tc = wh("TC_TONG", 61, false, false, true, false, false, false);
+        tc.setStore(group);
+        Warehouse gc = wh("GC_TONG", 62, false, false, false, false, false, false);
+        gc.setStore(group);
+        gc.setProcessingKind(com.bakery.api.master.entity.ProcessingKind.PROCESSING);
+        Warehouse shop = wh("SHOP", 50, false, false, false, false, true, false);
+        shop.setStore(other);
+        Warehouse loose = wh("LOOSE", 5, false, false, false, false, false, false);
+        assertThat(codes(WarehouseRoles.khoTongGroup(List.of(shop, gc, tc, tong, loose)))).containsExactly("TONG", "TC_TONG", "GC_TONG");
+        assertThat(WarehouseRoles.khoTongGroup(List.of(shop, loose))).isEmpty();   // chưa có kho nhập nhiều cấp
+    }
+
+    @Test void newRolesReadTheFlags() {
+        Warehouse w = wh("X", 1, false, false, false, false, false, false);
+        w.setProcessingKind(com.bakery.api.master.entity.ProcessingKind.PACKING);
+        assertThat(w.has(WarehouseRole.PACKING)).isTrue();
+        assertThat(w.has(WarehouseRole.PROCESSING)).isFalse();
+        assertThat(codes(WarehouseRoles.filter(List.of(w), WarehouseRole.PACKING))).containsExactly("X");
+        w.setReturnHold(true);
+        w.setPurchaseWorkflow(true);
+        assertThat(w.has(WarehouseRole.RETURN_HOLD)).isTrue();
+        assertThat(w.has(WarehouseRole.PURCHASE_WORKFLOW)).isTrue();
+    }
 }

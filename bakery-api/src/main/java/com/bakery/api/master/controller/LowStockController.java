@@ -25,11 +25,12 @@ import java.util.Map;
  */
 @RestController
 @RequiredArgsConstructor
-@com.bakery.framework.security.RequirePermission(screen = "LOW_STOCK", action = "VIEW")
 public class LowStockController {
 
     private final EntityManager em;
+    private final com.bakery.api.auth.service.AccessScope scope;
 
+    @com.bakery.framework.security.RequirePermission(screen = "LOW_STOCK", action = "VIEW")
     @GetMapping("/api/v1/items/low-stock")
     public ResponseEntity<List<Map<String, Object>>> getLowStockItems(
             @RequestParam(defaultValue = "false") boolean includeNear) {
@@ -94,9 +95,13 @@ public class LowStockController {
         return shortage;
     }
 
-    /** Badge count — số mặt hàng đang dưới ngưỡng. */
+    /**
+     * Badge count — số mặt hàng đang dưới ngưỡng. 28/BE-18: FE gọi ở khung chung cho mọi vai trò nên thiếu quyền xem (LOW_STOCK:VIEW)
+     * trả 0 thay vì 403 (vai trò Kho Tổng xem cảnh báo ở GET /kho-tong/low-stock).
+     */
     @GetMapping("/api/v1/items/low-stock/count")
     public ResponseEntity<Map<String, Object>> getLowStockCount() {
+        if (!scope.can("LOW_STOCK", "VIEW")) return ResponseEntity.ok(Map.of("count", 0));
         Number count = (Number) em.createNativeQuery("""
                 SELECT COUNT(*) FROM (
                     SELECT i.id

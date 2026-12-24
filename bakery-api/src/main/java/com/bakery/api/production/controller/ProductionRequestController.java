@@ -60,6 +60,12 @@ public class ProductionRequestController
         return service;
     }
 
+    /** 28: phiếu gia công của bộ phận chấp nhận thêm quyền PROCESSING:COMPLETE. */
+    private void checkComplete(UUID id) {
+        if (service.processingCompleteAllowed(id)) return;
+        checkPermission("COMPLETE");
+    }
+
     /**
      * Bếp bấm "Completed" trên 1 line → tạo DeliveryRecord(READY) + StockLot bánh thành phẩm.
      *
@@ -69,6 +75,7 @@ public class ProductionRequestController
      *   <li>PRODUCTION_WASTAGE  — hao hụt sản xuất → chỉ ghi nhận, không động NL</li>
      * </ul>
      */
+    @com.bakery.api.auth.scope.RequireWarehouse(role = {com.bakery.api.master.entity.WarehouseRole.DELIVERY_HOLD, com.bakery.api.master.entity.WarehouseRole.PROCESSING})
     @PostMapping("/{id}/lines/{lineId}/complete")
     public ProductionRequestResponse completeLine(
             @PathVariable UUID id,
@@ -78,7 +85,7 @@ public class ProductionRequestController
             @RequestParam(required = false) String reason,
             @RequestParam(required = false) String note,
             @RequestBody(required = false) com.bakery.api.production.dto.CompleteLineBody body) {
-        checkPermission("COMPLETE");   // 11/BE-4: tách khỏi APPROVE
+        checkComplete(id);   // 11/BE-4: tách khỏi APPROVE
         return service.completeLine(id, lineId, qtyProduced, adjustmentType, reason, note,
                 body != null ? body.designs() : null);
     }
@@ -96,11 +103,12 @@ public class ProductionRequestController
      * ]
      * </pre>
      */
+    @com.bakery.api.auth.scope.RequireWarehouse(role = {com.bakery.api.master.entity.WarehouseRole.DELIVERY_HOLD, com.bakery.api.master.entity.WarehouseRole.PROCESSING})
     @PostMapping("/{id}/lines/complete-batch")
     public ProductionRequestResponse completeLines(
             @PathVariable UUID id,
             @RequestBody List<CompleteLineRequest> items) {
-        checkPermission("COMPLETE");
+        checkComplete(id);
         return service.completeLines(id, items);
     }
 

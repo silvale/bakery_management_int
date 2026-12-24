@@ -53,4 +53,17 @@ class WipStockTest {
         assertThat(WipStock.shortageMessage("Thịt heo", n("2"), "KG"))
                 .isEqualTo("Chưa lấy đủ nguyên liệu: Thịt heo thiếu 2 KG. Lấy thêm NL.");
     }
+
+    @Test void unitCostIsMaterialValueOverMade() {   // 28/BE-12: 3kg × 20.000 + 7kg × 10.000, làm ra 10kg → 13.000đ/kg
+        StockLot a = lot("3", null), b = lot("7", null);
+        a.setUnitCost(n("20000"));
+        b.setUnitCost(n("10000"));
+        BigDecimal[] total = {BigDecimal.ZERO};
+        WipStock.deduct(List.of(a, b), PR, n("10"), (l, q) -> total[0] = total[0].add(q.multiply(l.getUnitCost())));
+        assertThat(total[0]).isEqualByComparingTo("130000");
+        assertThat(WipStock.unitCostOf(total[0], n("10"))).isEqualByComparingTo("13000");
+        assertThat(WipStock.unitCostOf(total[0], n("9"))).isEqualByComparingTo("14444.4444");
+        assertThat(WipStock.unitCostOf(total[0], BigDecimal.ZERO)).isEqualByComparingTo("0");
+        assertThat(WipStock.unitCostOf(null, n("10"))).isEqualByComparingTo("0");
+    }
 }

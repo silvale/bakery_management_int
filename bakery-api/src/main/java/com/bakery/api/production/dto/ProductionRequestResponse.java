@@ -17,6 +17,8 @@ public class ProductionRequestResponse extends BaseResponse {
     private ProductionType productionType;
     private LocalDate productionDate;
     private String note;
+    /** 28: Bộ phận Gia công của phiếu gia công; null với phiếu SX của bếp. */
+    private com.bakery.api.production.dto.ProductionPoolDto.Ref processingWarehouse;
     private List<ProductionRequestLineResponse> lines;
     /** 24/§6: chi phí NL của phiếu (đã dùng, hư hỏng, tổng). Chỉ chi tiết phiếu và chỉ khi user xem được giá vốn; null nếu không. */
     private com.bakery.api.production.dto.ProductionPoolDto.MaterialCost materialCost;

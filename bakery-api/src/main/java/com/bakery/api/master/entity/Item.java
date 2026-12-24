@@ -94,4 +94,8 @@ public abstract class Item extends BaseEntity {
     /** Mức tồn kho mục tiêu sau khi nhập — đặt hàng (restockQuantity - currentStock). Chỉ dùng cho INGREDIENT và SEMI_PRODUCT. */
     @Column(name = "restock_quantity", precision = 15, scale = 4)
     private java.math.BigDecimal restockQuantity;
+
+    /** 28/D44: quy cách đóng gói quy định (một trong {@code item_packaging} của chính mặt hàng); null = chưa đóng gói được. */
+    @Column(name = "repack_packaging_id")
+    private java.util.UUID repackPackagingId;
 }

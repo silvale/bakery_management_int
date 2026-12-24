@@ -282,4 +282,24 @@ class InventoryRequestServiceTest {
         assertThat(InventoryRequestService.duplicateLineBlocker(List.of(l1, l2))).isEqualTo("Mặt hàng Thịt bị trùng dòng");
         assertThat(InventoryRequestService.duplicateLineBlocker(List.of(l1))).isNull();
     }
+
+    // ── 28/BE-1: kho bộ phận / hàng chờ trả ────────────────────────────────
+
+    @Test void departmentAndReturnHoldCannotBeUsedByNormalDocuments() {
+        Warehouse dept = new Warehouse();
+        dept.setName("Bộ Phận Gia Công");
+        dept.setProcessingKind(com.bakery.api.master.entity.ProcessingKind.PROCESSING);
+        Warehouse hold = new Warehouse();
+        hold.setName("Hàng chờ trả");
+        hold.setReturnHold(true);
+        for (InventoryRequestType t : new InventoryRequestType[]{InventoryRequestType.PURCHASE, InventoryRequestType.TRANSFER,
+                InventoryRequestType.ADJUSTMENT, InventoryRequestType.EXPORT}) {
+            assertThat(InventoryRequestService.khoTongWarehouseBlocker(t, new Warehouse(), dept)).as(t.name()).contains("kho bộ phận");
+            assertThat(InventoryRequestService.khoTongWarehouseBlocker(t, hold, null)).as(t.name()).contains("hàng chờ trả");
+        }
+        // phiếu Lấy / Trả NL vào bộ phận được (28/BE-5); hàng chờ trả thì không phiếu nào
+        assertThat(InventoryRequestService.khoTongWarehouseBlocker(InventoryRequestType.PICK, new Warehouse(), dept)).isNull();
+        assertThat(InventoryRequestService.khoTongWarehouseBlocker(InventoryRequestType.PICK, hold, dept)).contains("hàng chờ trả");
+        assertThat(InventoryRequestService.khoTongWarehouseBlocker(InventoryRequestType.TRANSFER, new Warehouse(), new Warehouse())).isNull();
+    }
 }

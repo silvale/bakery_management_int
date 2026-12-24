@@ -51,6 +51,8 @@ public class StockLotController extends BakeryAdminResource<Void, StockLotRespon
     private final StockLotRepository stockLotRepository;
     private final com.bakery.api.auth.service.AccessScope scope;
     private final com.bakery.api.master.repository.ItemPackagingRepository itemPackagingRepository;
+    private final com.bakery.api.master.repository.ItemLookupRepository itemRepository;
+    private final com.bakery.api.master.service.WarehouseRoles warehouseRoles;
 
     @Override
     protected String screenCode() { return "STOCK_SUMMARY"; }
@@ -108,6 +110,13 @@ public class StockLotController extends BakeryAdminResource<Void, StockLotRespon
             Set<String> mine = scope.warehouseCodes();
             rows = rows.stream().filter(r -> mine.contains((String) r[2])).toList();
         }
+        // 28/BE-7: NV Xử lý (chỉ phần việc được giao) ở các kho cụm Kho Tổng chỉ thấy mặt hàng được giao
+        if (scope.assignedOnly()) {
+            Set<String> cluster = warehouseRoles.khoTongGroup().stream().map(com.bakery.api.master.entity.Warehouse::getCode).collect(Collectors.toSet());
+            Set<String> mineCodes = new java.util.HashSet<>();
+            itemRepository.findAllById(scope.assignedItemIds()).forEach(i -> mineCodes.add(i.getCode()));
+            rows = rows.stream().filter(r -> !cluster.contains((String) r[2]) || mineCodes.contains((String) r[0])).toList();
+        }
         // 07: quy cách mặc định của cả danh sách trong 1 query
         Map<String, StockLotResponse.DefaultPackaging> packaging = new HashMap<>();
         Set<String> codes = rows.stream().map(r -> (String) r[0]).collect(Collectors.toSet());
@@ -116,9 +125,21 @@ public class StockLotController extends BakeryAdminResource<Void, StockLotRespon
                     p.getItem().getCode(),
                     new StockLotResponse.DefaultPackaging(p.getName(), p.getQtyPerPack(), p.getItem().getUnit())));
         }
+        // 28/BE-2: tồn theo quy cách, một query cho cả danh sách
+        Map<String, List<StockLotResponse.PackStock>> packs = new HashMap<>();
+        for (Object[] p : stockLotRepository.findStockByPackaging(warehouseCode)) {
+            BigDecimal qty = (BigDecimal) p[5];
+            BigDecimal per = (BigDecimal) p[4];
+            StockLotResponse.PackagingRef ref = p[2] == null ? null : new StockLotResponse.PackagingRef((UUID) p[2], (String) p[3], per);
+            packs.computeIfAbsent(p[0] + "|" + p[1], k -> new java.util.ArrayList<>()).add(new StockLotResponse.PackStock(
+                    ref, ref == null ? qty : com.bakery.api.inventory.service.PackFilter.packsOf(qty, per), qty));
+        }
+        packs.values().forEach(l -> l.sort(java.util.Comparator.comparing((StockLotResponse.PackStock x) -> x.packaging() == null)
+                .thenComparing(x -> x.packaging() == null ? BigDecimal.ZERO : x.packaging().qtyPerPack(), java.util.Comparator.reverseOrder())));
         return rows.stream()
                 .map(row -> {
                     StockLotResponse r = new StockLotResponse();
+                    r.setPacks(packs.getOrDefault(row[0] + "|" + row[2], List.of()));
                     r.setItem(new ReferenceValue((String) row[0], (String) row[1]));
                     r.setWarehouse(new ReferenceValue((String) row[2], (String) row[3]));
                     r.setTotalQtyRemaining((BigDecimal) row[4]);

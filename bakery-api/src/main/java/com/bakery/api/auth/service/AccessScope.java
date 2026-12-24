@@ -37,6 +37,7 @@ public class AccessScope {
     public static final String SUPER_ADMIN = "SUPER_ADMIN";
     private static final String ATTR_USER = AccessScope.class.getName() + ".user";
     private static final String ATTR_PERMS = AccessScope.class.getName() + ".perms";
+    private static final String ATTR_ITEMS = AccessScope.class.getName() + ".items";
 
     private final BakeryActorResolver actorResolver;
     private final UserAccountRepository userAccountRepository;
@@ -76,6 +77,17 @@ public class AccessScope {
                         .collect(Collectors.toSet()))
                 .orElse(Set.of()));
         return perms.contains(screen + ":" + action);
+    }
+
+    /**
+     * 28/BE-13 (D52): quyền ghi trên VAI TRÒ, không có đường tắt Admin. Dùng cho bước duyệt "cấp trên không duyệt thay cấp dưới".
+     * Luồng nội bộ (không user) vẫn true.
+     */
+    public boolean canByRole(String screen, String action) {
+        BakeryUserPrincipal p = actorResolver.currentUser();
+        if (internalCall(p)) return true;
+        if (SUPER_ADMIN.equalsIgnoreCase(p.getRole())) return false;   // SUPER_ADMIN không có dòng quyền, chỉ có đường tắt
+        return can(screen, action);
     }
 
     public void require(String screen, String action) {
@@ -148,6 +160,34 @@ public class AccessScope {
                 .sorted(java.util.Comparator.comparingInt(Warehouse::getSortOrder).thenComparing(Warehouse::getCode))
                 .map(Warehouse::getName).collect(Collectors.joining(" hoặc "));
         throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn không có quyền với kho " + names);
+    }
+
+    /** 28: mọi endpoint Kho Tổng cần được gán ít nhất một kho của cụm Kho Tổng. Admin bỏ qua. */
+    public void assertKhoTong() {
+        if (isAdmin()) return;
+        List<Warehouse> group = com.bakery.api.master.service.WarehouseRoles.khoTongGroup(
+                warehouseRepository.findAllByStatus(com.bakery.framework.entity.EntityStatus.ACTIVE));
+        Set<UUID> mine = warehouseIds();
+        if (group.stream().anyMatch(w -> mine.contains(w.getId()))) return;
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn chưa được gán kho nào của Kho Tổng.");
+    }
+
+    // ── Phạm vi mặt hàng (28/D51) ─────────────────────────────
+
+    /** Chỉ thấy mặt hàng được phân công? Có quyền PROCESSING:ASSIGNED_ONLY và không phải Admin. */
+    public boolean assignedOnly() { return !isAdmin() && can("PROCESSING", "ASSIGNED_ONLY"); }
+
+    /** Mặt hàng được phân công cho user hiện tại (cache theo request). Đọc mới mỗi request nên đổi phân công có hiệu lực ngay. */
+    public Set<UUID> assignedItemIds() {
+        BakeryUserPrincipal p = actorResolver.currentUser();
+        if (p == null) return Set.of();
+        return cached(ATTR_ITEMS, () -> {
+            try {
+                return Set.copyOf(userAccountRepository.findAssignedItemIds(UUID.fromString(p.getUserId())));
+            } catch (IllegalArgumentException e) {
+                return Set.<UUID>of();
+            }
+        });
     }
 
     // ── Giá (D3, D5, D6) ─────────────────────────────────────

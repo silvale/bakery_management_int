@@ -155,6 +155,13 @@ public class ProductionPickService {
             }
         }
         if (wants.isEmpty()) return new Created(List.of());
+        if (pr != null && pr.getProcessingWarehouse() != null) {   // 28: phiếu gia công lấy NL từ kho nguồn của bộ phận
+            Warehouse src = pr.getProcessingWarehouse().getProcessingSource();
+            Map<String, BigDecimal> have2 = stockOf(List.of(src.getId()), wants.stream().map(PickPlanner.Want::itemId).toList());
+            List<PickPlanner.Alloc> fixed = wants.stream().map(w -> new PickPlanner.Alloc(src.getId(), w.itemId(), w.qty(),
+                    w.qty().compareTo(have2.getOrDefault(src.getId() + "|" + w.itemId(), BigDecimal.ZERO)) > 0)).toList();
+            return save(fixed, date, REASON_PLAN, null, pr);
+        }
         List<Warehouse> sources = roles.withRole(WarehouseRole.PRODUCTION_SOURCE);
         Map<String, BigDecimal> stock = stockOf(sources.stream().map(Warehouse::getId).toList(),
                 wants.stream().map(PickPlanner.Want::itemId).toList());
@@ -165,7 +172,7 @@ public class ProductionPickService {
 
     /** Một phiếu PICK mỗi kho nguồn. */
     private Created save(List<PickPlanner.Alloc> allocs, LocalDate date, String reason, String note, ProductionRequest pr) {
-        Warehouse wip = roles.workInProgress();
+        Warehouse wip = roles.wipFor(pr);
         Map<UUID, List<PickPlanner.Alloc>> byWh = allocs.stream().collect(Collectors.groupingBy(PickPlanner.Alloc::warehouseId, LinkedHashMap::new, Collectors.toList()));
         List<CreatedPick> out = new ArrayList<>();
         for (var e : byWh.entrySet()) {
@@ -239,17 +246,106 @@ public class ProductionPickService {
     public Doc confirm(UUID id, ConfirmRequest req) {
         InventoryRequest e = loadPick(id);
         if (e.getApprovalStatus() != ApprovalStatus.PENDING_APPROVAL) throw new IllegalStateException("Phiếu đã xác nhận hoặc đã từ chối");
+        if (deptOf(e) != null) throw new IllegalStateException("Phiếu lấy của bộ phận cần QL duyệt");   // 28/BE-5
         Warehouse wip = roles.workInProgress();
         ProductionSession session = sessions.openFor(wip.getStore(), e.getRequestDate());
+        return finishPick(e, req, wip, session);
+    }
 
+    /** 28: kho bộ phận của phiếu lấy / trả (đích của PICK, nguồn của RETURN); null nếu là phiếu của bếp. */
+    static Warehouse deptOf(InventoryRequest e) {
+        if (e.getTargetWarehouse() != null && e.getTargetWarehouse().getProcessingKind() != null) return e.getTargetWarehouse();
+        if (e.getSourceWarehouse() != null && e.getSourceWarehouse().getProcessingKind() != null) return e.getSourceWarehouse();
+        return null;
+    }
+
+    /** 28/D43 bước 1: NV Xử lý gửi số thực lấy (chưa chuyển lô). Gửi lại được tới khi QL duyệt. */
+    @Transactional
+    public Doc submit(UUID id, ConfirmRequest req) {
+        InventoryRequest e = loadDeptPick(id);
+        scope.require("PROCESSING", "PICK");
+        requireOwnItems(e.getLines().stream().map(InventoryRequestLine::getItem).toList());
         Map<UUID, BigDecimal> byLine = new LinkedHashMap<>();
         List<ConfirmLine> extras = new ArrayList<>();
+        parseConfirm(req, byLine, extras);
+        Set<UUID> known = e.getLines().stream().map(InventoryRequestLine::getId).collect(Collectors.toSet());
+        for (UUID lid : byLine.keySet()) if (!known.contains(lid)) throw new IllegalArgumentException("Dòng " + lid + " không thuộc phiếu này");
+        for (InventoryRequestLine l : e.getLines()) l.setReceivedQty(byLine.getOrDefault(l.getId(), BigDecimal.ZERO));
+        for (ConfirmLine x : extras) {
+            if (x.qty().signum() == 0) continue;
+            Item item = itemRepository.findById(x.itemId()).orElseThrow(() -> new ResourceNotFoundException("Item", x.itemId()));
+            requireMaterial(item);
+            requireOwnItems(List.of(item));
+            docs.addLine(e, item, BigDecimal.ZERO).setReceivedQty(x.qty());
+        }
+        if (e.getLines().stream().noneMatch(l -> l.getReceivedQty() != null && l.getReceivedQty().signum() > 0)) {
+            throw new IllegalStateException("Chưa nhập số thực lấy cho dòng nào");
+        }
+        e.setPickSubmittedBy(actorResolver.currentUsername());
+        e.setPickSubmittedAt(java.time.Instant.now());
+        return Doc.from(requestRepository.save(e), scope.canSeeCost(), scope.canSeeStockOf(e.getSourceWarehouse()));
+    }
+
+    /** 28/D43 bước 2: QL xem, sửa nếu cần, duyệt → chuyển lô như xác nhận của bếp, không mở phiên ngày. */
+    @Transactional
+    public Doc approvePick(UUID id, ConfirmRequest req) {
+        InventoryRequest e = loadDeptPick(id);
+        scope.require("PROCESSING", "APPROVE_PICK");
+        if (e.getPickSubmittedAt() == null) throw new IllegalStateException("NV Xử lý chưa gửi số thực lấy");
+        ConfirmRequest use = req != null && req.lines() != null && !req.lines().isEmpty() ? req
+                : new ConfirmRequest(e.getLines().stream().map(l -> new ConfirmLine(l.getId(), null,
+                        l.getReceivedQty() == null ? BigDecimal.ZERO : l.getReceivedQty())).toList());
+        return finishPick(e, use, deptOf(e), null);
+    }
+
+    /** QL trả lại về bước 1 kèm ghi chú. */
+    @Transactional
+    public Doc sendBack(UUID id, String note) {
+        InventoryRequest e = loadDeptPick(id);
+        scope.require("PROCESSING", "APPROVE_PICK");
+        if (e.getPickSubmittedAt() == null) throw new IllegalStateException("NV Xử lý chưa gửi số thực lấy");
+        if (note == null || note.isBlank()) throw new IllegalStateException("Cần ghi chú khi trả lại");
+        e.setPickSubmittedBy(null);
+        e.setPickSubmittedAt(null);
+        e.setNote(((e.getNote() == null || e.getNote().isBlank()) ? "" : e.getNote() + " | ") + "QL trả lại: " + note.trim());
+        return Doc.from(requestRepository.save(e), scope.canSeeCost(), scope.canSeeStockOf(e.getSourceWarehouse()));
+    }
+
+    private InventoryRequest loadDeptPick(UUID id) {
+        scope.assertKhoTong();
+        InventoryRequest e = loadPick(id);
+        Warehouse dept = deptOf(e);
+        if (dept == null) throw new IllegalStateException("Đây là phiếu lấy của bếp, xác nhận ở màn Đang sản xuất");
+        scope.assertWarehouse(dept);
+        if (e.getApprovalStatus() != ApprovalStatus.PENDING_APPROVAL) throw new IllegalStateException("Phiếu đã xác nhận hoặc đã từ chối");
+        return e;
+    }
+
+    /** 28/D31: NV Xử lý chỉ thao tác với mặt hàng được phân công; vi phạm → 403. */
+    void requireOwnItems(List<Item> items) {
+        if (!scope.assignedOnly()) return;
+        Set<UUID> mine = scope.assignedItemIds();
+        for (Item it : items) {
+            if (!mine.contains(it.getId())) {
+                throw new ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, it.getName() + " không thuộc phần việc của bạn");
+            }
+        }
+    }
+
+    private static void parseConfirm(ConfirmRequest req, Map<UUID, BigDecimal> byLine, List<ConfirmLine> extras) {
         for (ConfirmLine cl : req == null || req.lines() == null ? List.<ConfirmLine>of() : req.lines()) {
             if (cl.qty() == null || cl.qty().signum() < 0) throw new IllegalArgumentException("Số thực lấy không được âm");
             if (cl.lineId() != null) byLine.merge(cl.lineId(), cl.qty(), BigDecimal::add);
             else if (cl.itemId() != null) extras.add(cl);
             else throw new IllegalArgumentException("Dòng thiếu mặt hàng");
         }
+    }
+
+    /** Chuyển lô theo số thực lấy; {@code session} null = không có phiên ngày (bộ phận). */
+    private Doc finishPick(InventoryRequest e, ConfirmRequest req, Warehouse wip, ProductionSession session) {
+        Map<UUID, BigDecimal> byLine = new LinkedHashMap<>();
+        List<ConfirmLine> extras = new ArrayList<>();
+        parseConfirm(req, byLine, extras);
         Set<UUID> known = e.getLines().stream().map(InventoryRequestLine::getId).collect(Collectors.toSet());
         for (UUID lid : byLine.keySet()) if (!known.contains(lid)) throw new IllegalArgumentException("Dòng " + lid + " không thuộc phiếu này");
 
@@ -284,7 +380,7 @@ public class ProductionPickService {
         e.setApprovedBy(actorResolver.currentUserId());
         e.setReceivedBy(actorResolver.currentUsername());
         e.setReceivedDate(WipDocs.today());
-        e.setSessionId(session.getId());
+        if (session != null) e.setSessionId(session.getId());
         return Doc.from(requestRepository.save(e), scope.canSeeCost(), scope.canSeeStockOf(e.getSourceWarehouse()));
     }
 
@@ -311,7 +407,8 @@ public class ProductionPickService {
         boolean seeCost = scope.canSeeCost();
         return requestRepository.findByRequestTypeInAndRequestDateBetweenOrderByRequestDateDescCreatedAtDesc(
                 List.of(InventoryRequestType.PICK, InventoryRequestType.RETURN, InventoryRequestType.WRITE_OFF), f, t)
-                .stream().map(r -> Doc.from(r, seeCost, scope.canSeeStockOf(r.getSourceWarehouse()))).toList();
+                .stream().filter(r -> deptOf(r) == null)   // 28: phiếu của bộ phận xem ở màn Bộ phận
+                .map(r -> Doc.from(r, seeCost, scope.canSeeStockOf(r.getSourceWarehouse()))).toList();
     }
 
     // ── Xem bảng tạm (§8) ───────────────────────────────────────────────────

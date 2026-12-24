@@ -71,9 +71,49 @@ public interface StockLotRepository extends BaseRepository<StockLot> {
             """)
     List<Object[]> findStockSummaryRaw(@Param("warehouseCode") String warehouseCode);
 
+    /**
+     * 28/BE-7: mặt hàng có ngưỡng tối thiểu mà tổng tồn ở các kho {@code warehouseIds} thấp hơn ngưỡng
+     * → [id, tên, loại, đơn vị, tồn, ngưỡng]. Lọc theo kho dùng chỉ mục stock_lot(warehouse_id, item_id).
+     */
+    @Query("""
+            SELECT i.id, i.name, TYPE(i), i.unit, COALESCE(SUM(s.qtyRemaining), 0), i.minStockQuantity, i.restockQuantity
+            FROM Item i LEFT JOIN StockLot s ON s.item = i AND s.qtyRemaining > 0 AND s.warehouse.id IN :warehouseIds
+            WHERE i.minStockQuantity > 0 AND i.status = com.bakery.framework.entity.EntityStatus.ACTIVE
+            GROUP BY i.id, i.name, TYPE(i), i.unit, i.minStockQuantity, i.restockQuantity
+            HAVING COALESCE(SUM(s.qtyRemaining), 0) < i.minStockQuantity
+            ORDER BY i.name
+            """)
+    List<Object[]> findLowStockRaw(@Param("warehouseIds") java.util.Collection<java.util.UUID> warehouseIds);
+
+    /**
+     * 28/BE-21: tồn của một danh sách mặt hàng ở các kho {@code warehouseIds} → [id mặt hàng, tổng tồn], một query (cùng điều kiện
+     * lô còn hàng + kho với {@link #findLowStockRaw}). Mặt hàng hết hàng không có dòng.
+     */
+    @Query("""
+            SELECT s.item.id, SUM(s.qtyRemaining) FROM StockLot s
+            WHERE s.item.id IN :itemIds AND s.qtyRemaining > 0 AND s.warehouse.id IN :warehouseIds
+            GROUP BY s.item.id
+            """)
+    List<Object[]> sumStockByItems(@Param("itemIds") java.util.Collection<java.util.UUID> itemIds,
+                                   @Param("warehouseIds") java.util.Collection<java.util.UUID> warehouseIds);
+
+    /** 28/BE-2: tồn còn lại theo (mặt hàng, kho, quy cách) → [itemCode, warehouseCode, packagingId|null, tên quy cách, qtyPerPack, Σ qtyRemaining]. */
+    @Query("""
+            SELECT i.code, s.warehouse.code, p.id, u.name, p.qtyPerPack, SUM(s.qtyRemaining)
+            FROM StockLot s JOIN s.item i LEFT JOIN s.packaging p LEFT JOIN p.unit u
+            WHERE s.qtyRemaining > 0
+              AND (:warehouseCode IS NULL OR s.warehouse.code = :warehouseCode)
+            GROUP BY i.code, s.warehouse.code, p.id, u.name, p.qtyPerPack
+            """)
+    List<Object[]> findStockByPackaging(@Param("warehouseCode") String warehouseCode);
+
     /** 24: lô ở kho bảng tạm đang giữ cho phiếu SX (idx_stock_lot_wh_reserved). */
     List<StockLot> findByWarehouseIdAndReservedForRequestId(UUID warehouseId, UUID requestId);
 
     /** 24: mọi lô còn hàng của một kho (kiểm bảng tạm lúc đóng phiên; idx_stock_lot_warehouse_remaining). */
     List<StockLot> findByWarehouseIdAndQtyRemainingGreaterThan(UUID warehouseId, java.math.BigDecimal qty);
+
+    /** 28: lô của một kho đang giữ cho một phiếu kho (idx_stock_lot_wh_reserved_doc), còn tồn, FIFO. */
+    List<StockLot> findByWarehouseIdAndReservedForDocIdAndQtyRemainingGreaterThanOrderByReceivedDateAscCreatedAtAsc(
+            java.util.UUID warehouseId, java.util.UUID docId, java.math.BigDecimal min);
 }

@@ -18,7 +18,15 @@ public class PermissionLabels {
             Map.entry("VIEW", "Xem"), Map.entry("CREATE", "Tạo"), Map.entry("UPDATE", "Sửa"),
             Map.entry("UPDATE_ANY", "Sửa mọi phiếu"), Map.entry("DELETE", "Xóa"), Map.entry("APPROVE", "Duyệt"),
             Map.entry("REJECT", "Từ chối"), Map.entry("HISTORY", "Xem lịch sử"), Map.entry("RECEIVE", "Nhận hàng"),
-            Map.entry("FINALIZE", "Chốt"), Map.entry("COMPLETE", "Hoàn thành"), Map.entry("EXTRA_MATERIAL", "Lấy thêm NL"));
+            Map.entry("FINALIZE", "Chốt"), Map.entry("COMPLETE", "Hoàn thành"), Map.entry("EXTRA_MATERIAL", "Lấy thêm NL"),
+            // 28
+            Map.entry("APPROVE_MANAGER", "Duyệt cấp 1"), Map.entry("APPROVE_ADMIN", "Duyệt cấp 2"),
+            Map.entry("ACCOUNTING", "Chốt giá, khóa phiếu"), Map.entry("SEND", "Gửi NCC"),
+            Map.entry("SETTLE", "Kết thúc / hủy đơn"), Map.entry("REFILL", "Giao bù"), Map.entry("PAY", "Thanh toán"),
+            Map.entry("EDIT_LOCKED", "Sửa phiếu đã khóa"), Map.entry("PRICE", "Xem giá, tiền"),
+            Map.entry("SUPPLIER_VIEW", "Thấy nhà cung cấp"), Map.entry("SUPPLIER_CHANGE", "Đổi nhà cung cấp"),
+            Map.entry("HANDOVER", "Trả hàng cho NCC"), Map.entry("AMOUNT", "Tiền hoàn"), Map.entry("PICK", "Lấy hàng"),
+            Map.entry("APPROVE_PICK", "Duyệt số lượng lấy"), Map.entry("ASSIGNED_ONLY", "Chỉ mặt hàng được phân công"));
 
     private static volatile ScreenRegistryRepository repo;
     private static final Map<String, String> SCREENS = new ConcurrentHashMap<>();

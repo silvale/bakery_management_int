@@ -261,6 +261,9 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
         if (w != null && w.isWorkInProgress() && !"PRODUCT".equals(kind)) {   // 24: bảng tạm không làm kho lưu trữ NL / kho mặc định BTP
             return "Kho bảng tạm không dùng làm kho lưu trữ hoặc kho mặc định";
         }
+        if (w != null && (w.getProcessingKind() != null || w.isReturnHold()) && !"PRODUCT".equals(kind)) {   // 28
+            return "Kho bộ phận / kho hàng chờ trả không dùng làm kho lưu trữ hoặc kho mặc định";
+        }
         switch (kind) {
             case "INGREDIENT":
                 return w == null || !w.isProductionSource()
@@ -312,6 +315,8 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
      */
     @Transactional(readOnly = true)
     public List<ItemBySupplierResponse> findBySupplier(UUID supplierId) {
+        // 28/BE-14: phiếu nhập Kho Tổng (PURCHASE_FLOW:CREATE) cũng lấy danh sách này; trước đây chỉ INVENTORY_REQUESTS:CREATE
+        if (!scope.can("PURCHASE_FLOW", "CREATE")) scope.require("INVENTORY_REQUESTS", "CREATE");
         supplierRepository.findById(supplierId)
                 .orElseThrow(() -> new ResourceNotFoundException("Supplier", supplierId));
         Map<UUID, String> matched = new java.util.LinkedHashMap<>();
@@ -346,6 +351,8 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
             }
             r.setPackagings(packs.getOrDefault(i.getId(), List.of()));
             r.setMatchedBy(matched.get(i.getId()));
+            r.setMinStockQuantity(i.getMinStockQuantity());
+            r.setRestockQuantity(i.getRestockQuantity());
             return r;
         }).sorted(java.util.Comparator.comparing(ItemBySupplierResponse::getName, vi)).toList();
     }
@@ -499,9 +506,25 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
 
     // ── Override create/update — inject ThreadLocal ───────────────────────────
 
+    private static final UUID NO_ITEM = new UUID(0L, 0L);
+
+    /** 28/BE-22: câu 422 khi tên trùng một mặt hàng ACTIVE cùng loại. */
+    static String duplicateNameMessage(String name, String existingCode) {
+        return "Đã có mặt hàng tên " + name.trim() + " (" + existingCode + ")";
+    }
+
+    /** Tên đã có ở mặt hàng ACTIVE cùng loại (khác {@code excludeId}) → 422. Không so khi tên rỗng (validation lo). */
+    private void requireUniqueName(String type, String name, UUID excludeId) {
+        if (name == null || name.isBlank()) return;
+        repository.findDuplicateNameCode(type, name, excludeId).ifPresent(code -> {
+            throw new IllegalStateException(duplicateNameMessage(name, code));
+        });
+    }
+
     @Override
     @Transactional
     public ItemResponse create(ItemRequest req) {
+        if (req != null && req.itemType() != null) requireUniqueName(req.itemType().toUpperCase(), req.name(), NO_ITEM);
         currentRequest.set(req);
         try {
             return super.create(req);
@@ -513,6 +536,14 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
     @Override
     @Transactional
     public ItemResponse update(UUID id, ItemRequest req) {
+        // 28/BE-22: chỉ kiểm khi đổi tên (sửa mặt hàng đang trùng dữ liệu cũ mà giữ nguyên tên thì không bị chặn)
+        if (req != null && req.name() != null) {
+            repository.findById(id).ifPresent(cur -> {
+                if (!req.name().trim().equalsIgnoreCase(cur.getName() == null ? "" : cur.getName().trim())) {
+                    requireUniqueName(kindOf(cur), req.name(), id);
+                }
+            });
+        }
         currentRequest.set(req);
         try {
             return super.update(id, req);
@@ -616,6 +647,10 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
                     .map(p -> toPackagingResponse(p, inUse))
                     .toList();
             r.setPackagings(packagings);
+            if (ing.getRepackPackagingId() != null) {
+                packRows.stream().filter(p -> p.getId().equals(ing.getRepackPackagingId())).findFirst()
+                        .ifPresent(p -> r.setRepackPackaging(new ItemResponse.RepackPackaging(p.getId(), p.getName(), p.getQtyPerPack())));
+            }
 
         } else if (item instanceof SemiProduct) {
             r.setItemType("SEMI_PRODUCT");
@@ -822,6 +857,14 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
         } else {
             e.setDefaultWarehouse(null);
         }
+        // 28/D44: quy cách đóng gói quy định phải là quy cách của chính mặt hàng (mặt hàng mới chưa có quy cách → chỉ null)
+        if (req.repackPackagingId() != null) {
+            ItemPackaging rp = packagingRepository.findById(req.repackPackagingId()).orElse(null);
+            if (rp == null || e.getId() == null || !rp.getItem().getId().equals(e.getId())) {
+                throw new IllegalArgumentException("Quy cách đóng gói quy định phải là một quy cách của mặt hàng này");
+            }
+        }
+        e.setRepackPackagingId(req.repackPackagingId());
         // 20/D10 + 22/BE-3: kho mặc định phải hợp loại mặt hàng. Chỉ chặn khi tạo/sửa, không đụng dữ liệu cũ.
         String warehouseMsg = defaultWarehouseBlocker(kindOf(e), e.getDefaultWarehouse());
         if (warehouseMsg != null) throw new IllegalArgumentException(warehouseMsg);
@@ -843,7 +886,7 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
                     .orElseThrow(() -> new ResourceNotFoundException("Supplier", req.defaultSupplierId()));
             e.setDefaultSupplier(supplier);
         } else {
-            e.setDefaultSupplier(null);
+            throw new IllegalStateException("Nguyên liệu phải có nhà cung cấp");   // 28/BE-14 (D54)
         }
     }
 
@@ -1003,6 +1046,11 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
             if (p != null && kept.add(p.getId())) target[i] = p;
         }
 
+        // 28/D44: quy cách đóng gói quy định không xóa
+        UUID repack = item.getRepackPackagingId();
+        if (repack != null && byId.containsKey(repack) && !kept.contains(repack)) {
+            throw new IllegalArgumentException("Quy cách " + byId.get(repack).getName() + " đang là quy cách đóng gói quy định; đổi quy cách khác trước khi xóa");
+        }
         // 3. D5: dòng đã dùng không xóa, không đổi code / qtyPerPack
         for (ItemPackaging p : existing) {
             if (inUse.contains(p.getId()) && !kept.contains(p.getId())) throw packagingLocked(p);

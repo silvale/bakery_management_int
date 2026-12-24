@@ -79,4 +79,8 @@ public class StockLot extends BaseEntity {
     /** 24: lô ở kho bảng tạm được giữ cho phiếu SX này; null = NL dư chung. */
     @Column(name = "reserved_for_request_id")
     private java.util.UUID reservedForRequestId;
+
+    /** 28: lô giữ cho phiếu kho (phiếu trả NCC, đóng gói, lấy NL bộ phận); null = không giữ cho phiếu kho nào. */
+    @Column(name = "reserved_for_doc_id")
+    private java.util.UUID reservedForDocId;
 }

@@ -9,13 +9,38 @@ import java.util.Optional;
 import com.bakery.api.inventory.entity.InventoryRequest;
 import com.bakery.framework.entity.InventoryRequestType;
 import com.bakery.framework.repository.BaseRepository;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface InventoryRequestRepository extends BaseRepository<InventoryRequest> {
     Optional<InventoryRequest> findByCode(String code);
+    /** 28: phiếu đóng gói của một Bộ phận Đóng gói (kho đích của phiếu) trong khoảng ngày. */
+    List<InventoryRequest> findByRequestTypeAndTargetWarehouseIdAndRequestDateBetweenOrderByRequestDateDescCreatedAtDesc(
+            InventoryRequestType type, UUID warehouseId, LocalDate from, LocalDate to);
+
     List<InventoryRequest> findByRequestTypeAndRequestDate(InventoryRequestType type, LocalDate date);
     long countByCodeStartingWith(String codePrefix);
+
+    /** 28/BE-8: số đuôi lớn nhất của mã bắt đầu bằng {@code prefix} (0 nếu chưa có); kể cả phiếu đã xóa mềm. */
+    @Query(value = "select coalesce(max(cast(substring(code from length(:prefix) + 1) as bigint)), 0) from inventory_request "
+            + "where code like :prefix || '%' and substring(code from length(:prefix) + 1) ~ '^[0-9]{1,15}$'", nativeQuery = true)
+    long maxCodeSeq(@Param("prefix") String prefix);
+
+    /** Mã kế tiếp = {@code prefix} + (số đuôi lớn nhất + 1) đệm 3 chữ số: xóa/hủy phiếu giữa chừng không làm trùng mã. */
+    default String nextCode(String prefix) {
+        return prefix + String.format("%03d", maxCodeSeq(prefix) + 1);
+    }
+
+    /** 28: phiếu giao bù của một phiếu gốc (idx_inv_req_refill_of). */
+    List<InventoryRequest> findByRefillOfId(UUID refillOfId);
+
+    /** 28: phiếu trả của một phiếu nhập gốc (idx_inv_req_return_of). */
+    List<InventoryRequest> findByReturnOfId(UUID returnOfId);
+
+    /** 28: nạp sẵn kho nhận, NCC, phiếu gốc cho một trang danh sách (tránh N+1). */
+    @EntityGraph(attributePaths = {"sourceWarehouse", "targetWarehouse", "supplier", "refillOf", "returnOf"})
+    List<InventoryRequest> findByIdIn(Collection<UUID> ids);
 
     /**
      * Lấy tất cả phiếu liên quan đến 1 kho (source OR target) theo approvalStatus.
@@ -58,6 +83,9 @@ public interface InventoryRequestRepository extends BaseRepository<InventoryRequ
     /** 24: phiếu lấy tự tạo theo kế hoạch của một ngày (không gắn phiếu SX). */
     List<InventoryRequest> findByRequestTypeAndRequestDateAndPickReasonAndProductionRequestIsNull(
             InventoryRequestType type, LocalDate date, String pickReason);
+
+    /** 28/BE-15: phiếu bảng tạm của nhiều phiếu SX một lần (idx_inv_req_production_request). */
+    List<InventoryRequest> findByProductionRequestIdInAndRequestType(Collection<UUID> productionRequestIds, InventoryRequestType type);
 
     /** 24: phiếu bảng tạm gắn một phiếu SX. */
     List<InventoryRequest> findByProductionRequestIdAndRequestType(UUID productionRequestId, InventoryRequestType type);
