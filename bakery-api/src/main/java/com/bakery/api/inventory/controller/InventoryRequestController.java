@@ -117,12 +117,12 @@ public class InventoryRequestController
     }
 
     /**
-     * Xác nhận thanh toán nhiều phiếu nhập — tất cả hoặc không gì cả. Chỉ SUPER_ADMIN.
+     * Xác nhận thanh toán nhiều phiếu nhập — tất cả hoặc không gì cả. Phiếu thường: chỉ SUPER_ADMIN; phiếu Kho Tổng: PURCHASE_FLOW:PAY.
      * Body: { "ids": ["...", "..."] }
      */
     @PostMapping("/mark-paid")
     public ResponseEntity<MarkPaidResponse> markPaid(@RequestBody MarkPaidRequest body) {
-        requireSuperAdmin();
+        // 28/BE-3: quyền kiểm theo từng phiếu trong service (phiếu thường: Admin; phiếu nhiều cấp: PURCHASE_FLOW:PAY)
         return ResponseEntity.ok(service.markPaid(body.ids()));
     }
 

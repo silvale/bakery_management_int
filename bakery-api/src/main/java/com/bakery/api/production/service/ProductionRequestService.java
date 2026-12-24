@@ -161,6 +161,22 @@ public class ProductionRequestService
                 .toList();
     }
 
+    /** 28: phiếu gia công của bộ phận xem ở màn Bộ phận, không lẫn vào danh sách phiếu SX của bếp. */
+    @Override
+    public org.springframework.data.domain.Page<ProductionRequestResponse> findAll(
+            org.springframework.util.MultiValueMap<String, String> params, org.springframework.data.domain.Pageable pageable) {
+        org.springframework.data.jpa.domain.Specification<ProductionRequest> spec =
+                com.bakery.framework.util.SpecificationBuilder.<ProductionRequest>from(params)
+                        .and((r, q, cb) -> cb.isNull(r.get("processingWarehouse")));
+        return repository.findAll(spec, pageable).map(this::toResponse);
+    }
+
+    /** 28: quyền hoàn thành dòng: PROD_REQUESTS:COMPLETE, hoặc PROCESSING:COMPLETE khi là phiếu gia công của bộ phận. */
+    @Transactional(readOnly = true)
+    public boolean processingCompleteAllowed(UUID requestId) {
+        return repository.findById(requestId).map(pr -> pr.getProcessingWarehouse() != null && scope.can("PROCESSING", "COMPLETE")).orElse(false);
+    }
+
     // ── Mapping ──────────────────────────────────────────────────
 
     @Override
@@ -212,6 +228,7 @@ public class ProductionRequestService
         r.setProductionType(e.getProductionType());
         r.setProductionDate(e.getProductionDate());
         r.setNote(e.getNote());
+        r.setProcessingWarehouse(com.bakery.api.production.dto.ProductionPoolDto.Ref.of(e.getProcessingWarehouse()));
         List<UUID> recordIds = e.getLines().stream().map(ProductionRequestLine::getDeliveryRecord)
                 .filter(java.util.Objects::nonNull).map(DeliveryRecord::getId).toList();
         Map<UUID, List<DeliveryRecordDesignResponse>> designs = designService.responsesFor(recordIds);
@@ -413,7 +430,7 @@ public class ProductionRequestService
     protected void afterReject(ProductionRequest e) { endRequest(e); }
 
     private void endRequest(ProductionRequest e) {
-        wipStock.release(e.getId());
+        wipStock.release(e);
         pickService.deletePendingFor(e.getId());
     }
 
@@ -500,15 +517,19 @@ public class ProductionRequestService
         // 24/§5.5: cả ba loại chỉ trừ ở kho bảng tạm theo công thức × số làm thật (lô giữ cho phiếu trước, rồi lô chung).
         // Kiểm đủ mọi NL trước khi động tồn; thiếu → 422.
         Recipe recipe = productionNeeds.recipeOf(line, e.getProductionType());
+        BigDecimal materialCost = BigDecimal.ZERO;   // 28/BE-12: giá trị NL đã tiêu hao → giá vốn lô làm ra
         if (recipe != null) {
-            wipStock.consume(e.getId(), e.getCode(), productionNeeds.forLine(line, e.getProductionType(), qtyProduced));
+            materialCost = wipStock.consume(e, productionNeeds.forLine(line, e.getProductionType(), qtyProduced));
         } else {
             log.warn("completeLine: không tìm thấy recipe cho {} — bỏ qua trừ NL",
                     line.getProduct() != null ? line.getProduct().getCode() : "unknown");
         }
 
         // Lô đầu ra: BTP có kho mặc định được lưu BTP vào kho đó; còn lại vào kho bánh chờ giao
-        Warehouse outputWarehouse = ProductionZone.outputWarehouse(
+        // 28: phiếu gia công đưa hàng đầu ra vào kho đầu ra của bộ phận (Kho Trung chuyển), không theo kho mặc định
+        Warehouse outputWarehouse = e.getProcessingWarehouse() != null && e.getProcessingWarehouse().getProcessingOutput() != null
+                ? e.getProcessingWarehouse().getProcessingOutput()
+                : ProductionZone.outputWarehouse(
                 e.getProductionType() == ProductionType.SEMI, line.getProduct().getDefaultWarehouse(), deliveryHold);
 
         StockLot productLot = new StockLot();
@@ -516,7 +537,7 @@ public class ProductionRequestService
         productLot.setWarehouse(outputWarehouse);
         productLot.setQtyInitial(qtyProduced);
         productLot.setQtyRemaining(qtyProduced);
-        productLot.setUnitCost(BigDecimal.ZERO);
+        productLot.setUnitCost(WipStock.unitCostOf(materialCost, qtyProduced));
         productLot.setReceivedDate(e.getProductionDate());
         StockLot savedLot = stockLotRepository.save(productLot);
 
@@ -569,7 +590,7 @@ public class ProductionRequestService
         ProductionRequest saved = repository.save(e);
         // 24/§4.2: hoàn thành hết mọi dòng thì nhả lô giữ cho phiếu (phần còn lại là NL dư chung, đối soát lúc đóng phiên)
         if (saved.getLines().stream().allMatch(l -> l.getLineStatus() == ProductionLineStatus.COMPLETED)) {
-            wipStock.release(saved.getId());
+            wipStock.release(saved);
         }
         log(CommandAction.COMPLETE, requestId, saved.getCode(),
                 line.getProduct() != null ? line.getProduct().getCode() + " × " + qtyProduced : null);

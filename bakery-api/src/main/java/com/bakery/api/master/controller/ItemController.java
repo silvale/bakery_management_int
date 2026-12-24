@@ -81,7 +81,6 @@ public class ItemController extends BakeryAdminResource<ItemRequest, ItemRespons
      * 12/BE-1: mặt hàng thuộc một NCC (NCC mặc định hoặc có trong bảng giá), không kèm giá — để lọc dropdown ở phiếu nhập.
      * GET /api/v1/items/by-supplier?supplierId=...
      */
-    @com.bakery.framework.security.RequirePermission(screen = "INVENTORY_REQUESTS", action = "CREATE")
     @GetMapping("/by-supplier")
     public List<com.bakery.api.master.dto.ItemBySupplierResponse> bySupplier(@RequestParam UUID supplierId) {
         return service.findBySupplier(supplierId);

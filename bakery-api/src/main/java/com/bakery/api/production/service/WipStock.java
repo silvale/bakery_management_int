@@ -52,6 +52,12 @@ public class WipStock {
         return l.getReservedForRequestId() == null || l.getReservedForRequestId().equals(prId);
     }
 
+    /** 28/BE-12: giá vốn / đơn vị của hàng làm ra = tổng giá trị NL đã tiêu hao ÷ số thực làm (4 số lẻ như cột giá lô). */
+    static BigDecimal unitCostOf(BigDecimal totalMaterialCost, BigDecimal made) {
+        if (totalMaterialCost == null || made == null || made.signum() <= 0) return BigDecimal.ZERO;
+        return totalMaterialCost.divide(made, 4, java.math.RoundingMode.HALF_UP);
+    }
+
     /** Lý do thiếu NL, null nếu đủ. {@code unit} có thể null. */
     static String shortageMessage(String name, BigDecimal missing, String unit) {
         return "Chưa lấy đủ nguyên liệu: " + name + " thiếu " + missing.stripTrailingZeros().toPlainString()
@@ -62,12 +68,15 @@ public class WipStock {
 
     /**
      * Trừ {@code needs} ở kho bảng tạm cho phiếu {@code pr}, ghi OUT {@code PRODUCTION_REQUEST}. Kiểm đủ mọi NL TRƯỚC khi
-     * động tồn; thiếu → IllegalStateException (422) và không đổi gì.
+     * động tồn; thiếu → IllegalStateException (422) và không đổi gì. Trả tổng giá trị NL đã trừ (Σ số trừ × giá lô).
      */
     @Transactional
-    public void consume(UUID prId, String prCode, Map<UUID, ProductionNeeds.Need> needs) {
-        if (needs.isEmpty()) return;
-        Warehouse wip = roles.workInProgress();
+    public BigDecimal consume(com.bakery.api.production.entity.ProductionRequest pr, Map<UUID, ProductionNeeds.Need> needs) {
+        BigDecimal[] total = {BigDecimal.ZERO};
+        if (needs.isEmpty()) return total[0];
+        UUID prId = pr.getId();
+        String prCode = pr.getCode();
+        Warehouse wip = roles.wipFor(pr);   // 28: phiếu gia công trừ ở Bộ phận Gia công
         Map<UUID, List<StockLot>> lotsByItem = new java.util.LinkedHashMap<>();
         for (var n : needs.values()) {
             List<StockLot> lots = stockLotRepository
@@ -90,15 +99,18 @@ public class WipStock {
                 mv.setNote("Xuất NL sản xuất từ phiếu " + prCode);
                 stockMovementRepository.save(mv);
                 stockLotRepository.save(lot);
+                if (lot.getUnitCost() != null) total[0] = total[0].add(taken.multiply(lot.getUnitCost()));
             });
         }
+        return total[0];
     }
 
     /** Lô còn hàng ở kho bảng tạm đang giữ cho phiếu {@code prId} → lô chung (hết hạn dùng: hoàn thành hết, hủy, từ chối). */
     @Transactional
-    public int release(UUID prId) {
+    public int release(com.bakery.api.production.entity.ProductionRequest pr) {
+        UUID prId = pr.getId();
         Warehouse wip;
-        try { wip = roles.workInProgress(); } catch (IllegalStateException e) { return 0; }   // chưa cấu hình bảng tạm thì không có gì để nhả
+        try { wip = roles.wipFor(pr); } catch (IllegalStateException e) { return 0; }   // chưa cấu hình bảng tạm thì không có gì để nhả
         List<StockLot> held = new ArrayList<>(stockLotRepository.findByWarehouseIdAndReservedForRequestId(wip.getId(), prId));
         for (StockLot l : held) {
             l.setReservedForRequestId(null);

@@ -20,5 +20,11 @@ public enum InventoryRequestType {
     WRITE_OFF,
 
     /** 25: Xuất cho nơi nhận ngoài (Nhà Hàng): trừ kho xuất khi duyệt, không tạo lô ở nơi nhận. */
-    EXPORT
+    EXPORT,
+
+    /** 28: Phiếu trả NCC của Kho Tổng (thao tác ở màn Trả hàng NCC). */
+    SUPPLIER_RETURN,
+
+    /** 28: Phiếu đóng gói lại của bộ phận Đóng gói (thao tác ở màn Bộ phận). */
+    REPACK
 }

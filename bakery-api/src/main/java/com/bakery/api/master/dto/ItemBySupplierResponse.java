@@ -24,4 +24,7 @@ public class ItemBySupplierResponse {
     private ReferenceValue defaultSupplier;
     private List<ItemResponse.PackagingResponse> packagings = List.of();
     private String matchedBy;
+    /** 28/BE-21: ngưỡng tối thiểu và mức nhập của mặt hàng (không phải giá). */
+    private java.math.BigDecimal minStockQuantity;
+    private java.math.BigDecimal restockQuantity;
 }

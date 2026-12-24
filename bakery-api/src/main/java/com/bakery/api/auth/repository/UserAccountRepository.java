@@ -14,4 +14,13 @@ public interface UserAccountRepository extends BaseRepository<UserAccount> {
             SELECT DISTINCT u FROM UserAccount u LEFT JOIN FETCH u.warehouses LEFT JOIN FETCH u.priceSuppliers
             LEFT JOIN FETCH u.role WHERE u.id = :id""")
     Optional<UserAccount> findWithScopeById(@org.springframework.data.repository.query.Param("id") java.util.UUID id);
+
+    /** 28: mặt hàng được phân công cho user (PK user_item (user_id, item_id)). */
+    @org.springframework.data.jpa.repository.Query(value = "SELECT item_id FROM user_item WHERE user_id = :id", nativeQuery = true)
+    java.util.List<java.util.UUID> findAssignedItemIds(@org.springframework.data.repository.query.Param("id") java.util.UUID id);
+
+    /** 28/BE-7: người được phân công các mặt hàng → [item_id, user_id, full_name] (chỉ tài khoản đang hoạt động). */
+    @org.springframework.data.jpa.repository.Query(value = "SELECT ui.item_id, u.id, u.full_name FROM user_item ui JOIN user_account u ON u.id = ui.user_id "
+            + "WHERE ui.item_id IN (:ids) AND u.status = 'ACTIVE' ORDER BY u.full_name", nativeQuery = true)
+    java.util.List<Object[]> findAssigneesRaw(@org.springframework.data.repository.query.Param("ids") java.util.Collection<java.util.UUID> ids);
 }

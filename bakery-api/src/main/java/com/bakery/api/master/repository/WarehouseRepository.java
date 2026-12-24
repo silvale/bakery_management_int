@@ -45,4 +45,12 @@ public interface WarehouseRepository extends BaseRepository<Warehouse> {
     /** 24: cửa hàng đã có kho bảng tạm khác {@code excludeId} chưa (uq_warehouse_wip_per_store). */
     @Query(value = "SELECT EXISTS (SELECT 1 FROM warehouse WHERE store_id = :storeId AND is_work_in_progress AND (CAST(:excludeId AS uuid) IS NULL OR id <> CAST(:excludeId AS uuid)))", nativeQuery = true)
     boolean existsOtherWip(@Param("storeId") UUID storeId, @Param("excludeId") UUID excludeId);
+
+    /** 28: đã có kho Hàng chờ trả khác {@code excludeId} chưa (uq_warehouse_return_hold). */
+    @Query(value = "SELECT EXISTS (SELECT 1 FROM warehouse WHERE is_return_hold AND (CAST(:excludeId AS uuid) IS NULL OR id <> CAST(:excludeId AS uuid)))", nativeQuery = true)
+    boolean existsOtherReturnHold(@Param("excludeId") UUID excludeId);
+
+    /** 28: số kho bộ phận đang dùng kho này làm kho lấy / nhận hàng (idx_warehouse_processing_source / _output). */
+    @Query(value = "SELECT COUNT(*) FROM warehouse WHERE status = 'ACTIVE' AND (processing_source_id = :id OR processing_output_id = :id)", nativeQuery = true)
+    long countProcessingRefs(@Param("id") UUID id);
 }

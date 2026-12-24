@@ -36,6 +36,13 @@ public class StockLotResponse extends BaseResponse {
     /** 07: quy cách mặc định của item (chỉ /summary); null nếu không có. Không quy đổi số tồn. */
     private DefaultPackaging defaultPackaging;
 
+    /** 28/BE-2 (chỉ /summary): tồn theo quy cách, quy cách lớn trước, lẻ cuối. {@code packaging} null = lẻ ({@code packs} = {@code qty}). */
+    private java.util.List<PackStock> packs;
+
+    public record PackagingRef(java.util.UUID id, String name, BigDecimal qtyPerPack) {}
+
+    public record PackStock(PackagingRef packaging, BigDecimal packs, BigDecimal qty) {}
+
     /** {@code unit} = đơn vị gốc của item. Ví dụ "Hộp 100" = 100 cái. */
     public record DefaultPackaging(String name, BigDecimal qtyPerPack, String unit) {}
 }

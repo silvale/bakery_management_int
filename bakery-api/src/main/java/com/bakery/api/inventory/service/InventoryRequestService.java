@@ -101,6 +101,7 @@ public class InventoryRequestService
     private final BakeryActorResolver actorResolver;
     private final com.bakery.api.master.repository.CodeValueRepository codeValueRepository;
     private final com.bakery.api.auth.service.AccessScope scope;
+    private final com.bakery.api.master.service.WarehouseRoles warehouseRoles;
 
     // ── Framework wiring ─────────────────────────────────────────
 
@@ -254,7 +255,14 @@ public class InventoryRequestService
             r.setTargetWarehouse(new ReferenceValue(
                     e.getTargetWarehouse().getCode(), e.getTargetWarehouse().getName()));
         }
-        if (e.getSupplier() != null) {
+        boolean flowDoc = e.getRequestType() == InventoryRequestType.PURCHASE
+                && (e.getFlowStatus() != null || purchaseFlowBlocker(e.getRequestType(), e.getTargetWarehouse()) != null);
+        boolean flowHide = flowDoc && !scope.can("PURCHASE_FLOW", "PRICE");   // 28/§5: giá theo PRICE
+        boolean flowHideSupplier = flowDoc && !scope.can("PURCHASE_FLOW", "SUPPLIER_VIEW");   // D55: NCC theo SUPPLIER_VIEW
+        r.setFlowStatus(e.getFlowStatus());
+        if (flowHideSupplier) {
+            r.setSupplierHidden(true);
+        } else if (e.getSupplier() != null) {
             r.setSupplier(new ReferenceValue(
                     e.getSupplier().getCode(), e.getSupplier().getName()));
         }
@@ -264,7 +272,7 @@ public class InventoryRequestService
         boolean approved = e.getApprovalStatus() == ApprovalStatus.APPROVED;
         Map<UUID, Set<UUID>> supByItem = exportSup.getOrDefault(e.getId(), Map.of());
         // 11/D6: xem được giá theo NCC của phiếu (Admin: luôn; phiếu không NCC: chỉ Admin)
-        boolean seePrice = scope.canSeePurchasePrice(e.getSupplier() != null ? e.getSupplier().getId() : null);
+        boolean seePrice = !flowHide && scope.canSeePurchasePrice(e.getSupplier() != null ? e.getSupplier().getId() : null);
         boolean[] hidden = {false};
         // 24/BE-5: tồn kho nguồn ở phiếu lấy chỉ cho người xem được tồn; người khác không thấy số, không thấy tag Thiếu
         boolean pick = e.getRequestType() == InventoryRequestType.PICK;
@@ -395,13 +403,13 @@ public class InventoryRequestService
             case RETURN -> "RT";
             case WRITE_OFF -> "WO";
             case EXPORT -> "XK";
+            case SUPPLIER_RETURN -> "TH";
+            case REPACK -> "DG";
         };
         String dateStr = LocalDate.now().format(DATE_FMT);
         String codePrefix = prefix + "-" + dateStr + "-";
 
-        long count = repository.countByCodeStartingWith(codePrefix);
-        String seq = String.format("%03d", count + 1);
-        e.setCode(codePrefix + seq);
+        e.setCode(repository.nextCode(codePrefix));
     }
 
     /**
@@ -452,7 +460,8 @@ public class InventoryRequestService
      * PURCHASE: tạo StockLot + StockMovement(IN) cho mỗi line theo {@code receivedQty}.
      * Dòng nhận 0 → không tạo lô / movement / lịch sử giá.
      */
-    private void approvePurchase(InventoryRequest e) {
+    /** Package-private: {@code PurchaseFlowService} (28/BE-3) dùng lại phần tạo lô khi nhận hàng. */
+    void approvePurchase(InventoryRequest e) {
 
         // Ngày nhập = ngày xác nhận hàng về (không phải ngày đặt) → HSD và FIFO tính đúng
         LocalDate receivedDate = LocalDate.now();
@@ -598,6 +607,7 @@ public class InventoryRequestService
     /** Lý do phiếu không thanh toán được (null = hợp lệ). D6, D7. */
     static String paymentBlocker(InventoryRequest e) {
         if (e.getRequestType() != InventoryRequestType.PURCHASE) return "không phải phiếu nhập";
+        if (e.getFlowStatus() != null && !PurchaseFlow.COMPLETED.equals(e.getFlowStatus())) return "chưa hoàn thành";
         if (e.getApprovalStatus() != ApprovalStatus.APPROVED) return "chưa xác nhận";
         if (e.getPaymentStatus() == PaymentStatus.PAID) return "đã thanh toán";
         if (e.getLines().stream().anyMatch(l -> l.getUnitCost() == null)) return "thiếu đơn giá";
@@ -628,8 +638,16 @@ public class InventoryRequestService
         return isPoolType(t) ? POOL_ONLY : null;
     }
 
+    /** 28: phiếu trả NCC / đóng gói có màn riêng, không đi qua /inventory-requests. */
+    static String ownScreenBlocker(InventoryRequestType t) {
+        if (t == InventoryRequestType.SUPPLIER_RETURN) return "Phiếu trả hàng NCC thao tác ở màn Trả hàng NCC";
+        if (t == InventoryRequestType.REPACK) return "Phiếu đóng gói thao tác ở màn Bộ phận Đóng gói";
+        return null;
+    }
+
     private static void requireNotPoolType(InventoryRequestType t) {
         String m = poolTypeBlocker(t);
+        if (m == null) m = ownScreenBlocker(t);
         if (m != null) throw new IllegalStateException(m);
     }
 
@@ -642,6 +660,34 @@ public class InventoryRequestService
             }
         }
         return null;
+    }
+
+    /**
+     * 28: kho Hàng chờ trả không làm kho của phiếu nào; kho bộ phận không làm kho của PURCHASE, TRANSFER, ADJUSTMENT, EXPORT
+     * (phiếu Lấy / Trả / Hao hụt NL của bộ phận thì được, 28/BE-5).
+     */
+    static String khoTongWarehouseBlocker(InventoryRequestType type, Warehouse... ws) {
+        for (Warehouse w : ws) {
+            if (w == null) continue;
+            if (w.isReturnHold()) return "Kho " + w.getName() + " là kho hàng chờ trả, chỉ dùng cho phiếu trả hàng NCC";
+            if (w.getProcessingKind() != null && !isPoolType(type)) {
+                return "Kho " + w.getName() + " là kho bộ phận, chỉ dùng cho phiếu Lấy / Trả NL của bộ phận";
+            }
+        }
+        return null;
+    }
+
+    static final String FLOW_ONLY = "Phiếu nhập Kho Tổng thao tác ở màn Nhập hàng Kho Tổng";
+
+    /** 28/BE-3: phiếu nhập vào kho có luồng nhiều cấp không đi qua endpoint /inventory-requests. */
+    static String purchaseFlowBlocker(InventoryRequestType type, Warehouse target) {
+        return type == InventoryRequestType.PURCHASE && target != null && target.isPurchaseWorkflow() ? FLOW_ONLY : null;
+    }
+
+    private static void requireNotFlowDoc(InventoryRequest e) {
+        if (e.getFlowStatus() != null || purchaseFlowBlocker(e.getRequestType(), e.getTargetWarehouse()) != null) {
+            throw new IllegalStateException(FLOW_ONLY);
+        }
     }
 
     /** 22: kho nhận của phiếu nhập phải có việc Nhận NCC (thay cho "chỉ MAIN" của 21/BE-2); mọi user kể cả Admin. Null = hợp lệ (thiếu kho do {@link #warehouseBlocker} báo). */
@@ -682,7 +728,9 @@ public class InventoryRequestService
     private static void requireWarehouseRoles(InventoryRequestType type, Warehouse source, Warehouse target) {
         String msg = type == InventoryRequestType.EXPORT ? exportWarehouseBlocker(source, target) : externalWarehouseBlocker(source, target);
         if (msg == null) msg = wipWarehouseBlocker(type, source, target);
+        if (msg == null) msg = khoTongWarehouseBlocker(type, source, target);
         if (msg == null) msg = purchaseWarehouseBlocker(type, target);
+        if (msg == null) msg = purchaseFlowBlocker(type, target);
         if (msg != null) throw new IllegalStateException(msg);
     }
 
@@ -706,6 +754,7 @@ public class InventoryRequestService
         }
         InventoryRequest owner = line.getInventoryRequest();
         requireNotPoolType(owner.getRequestType());
+        requireNotFlowDoc(owner);
         authorize(owner, "UPDATE");
         if (!scope.canSeePurchasePrice(owner.getSupplier() != null ? owner.getSupplier().getId() : null)) {
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN,
@@ -718,11 +767,30 @@ public class InventoryRequestService
         lineRepository.save(line);
     }
 
+    /** 28/BE-2: phiếu TRANSFER / EXPORT có kho xuất thuộc cụm Kho Tổng (xuất đúng quy cách). */
+    private boolean fromKhoTong(InventoryRequestType type, Warehouse source) {
+        if (source == null || (type != InventoryRequestType.TRANSFER && type != InventoryRequestType.EXPORT)) return false;
+        if (source.isReturnHold() || source.getProcessingKind() != null) return false;   // kho này bị chặn ở khoTongWarehouseBlocker, báo lỗi đó thay vì đòi quy cách
+        return warehouseRoles.khoTongGroup().stream().anyMatch(w -> w.getId().equals(source.getId()));
+    }
+
+    /** Bộ lọc quy cách của dòng: quy cách đã chọn, hoặc lẻ khi không chọn. */
+    private static PackFilter packFilterOf(InventoryRequestLine line) { return PackFilter.of(line.getPackaging()); }
+
+    /**
+     * Câu báo thiếu theo quy cách. {@code have} = phần đã trừ được ({@code qty - còn thiếu}); không đọc lại tồn từ DB vì
+     * lúc này {@code move}/{@code deduct} đã trừ một phần lô trong cùng transaction (28/BE-10), tồn đọc lại sẽ ra 0.
+     */
+    private static String packShortMessage(InventoryRequestLine line, BigDecimal have) {
+        return PackFilter.shortMessage(line.getItem().getName(), line.getPackaging(), line.getItem().getUnit(), have);
+    }
+
     /**
      * TRANSFER: FIFO deduct từ source warehouse → tạo StockMovement(OUT) mỗi lô.
      * Nếu tồn kho không đủ → throw IllegalStateException.
      */
     private void approveTransfer(InventoryRequest e) {
+        boolean byPack = fromKhoTong(e.getRequestType(), e.getSourceWarehouse());
         for (InventoryRequestLine line : e.getLines()) {
             // Convert qty từ line.unit → item.unit (StockLot luôn lưu theo item.unit)
             BigDecimal convertedQty = convertToItemUnit(line.getQuantity(), line.getUnit(), line.getItem());
@@ -732,8 +800,10 @@ public class InventoryRequestService
             // 24: phần chuyển lô FIFO dùng chung với PICK / RETURN (StockTransfer)
             BigDecimal remaining = stockTransfer.move(line.getItem(), qty, e.getSourceWarehouse(), e.getTargetWarehouse(),
                     null, null, e.getRequestDate(), REF_TYPE, e.getId(),
-                    "Xuất hàng từ phiếu " + e.getCode(), "Nhận hàng từ phiếu " + e.getCode());
+                    "Xuất hàng từ phiếu " + e.getCode(), "Nhận hàng từ phiếu " + e.getCode(),
+                    byPack ? packFilterOf(line) : null);
             if (remaining.compareTo(BigDecimal.ZERO) > 0) {
+                if (byPack) throw new IllegalStateException(packShortMessage(line, qty.subtract(remaining)));
                 throw new IllegalStateException(
                         "Không đủ tồn kho cho sản phẩm: " + line.getItem().getName()
                         + " (còn thiếu " + remaining + " " + line.getUnit() + ")");
@@ -747,12 +817,14 @@ public class InventoryRequestService
      */
     private void approveExport(InventoryRequest e) {
         String dest = e.getTargetWarehouse() != null ? e.getTargetWarehouse().getName() : "nơi nhận ngoài";
+        boolean byPack = fromKhoTong(e.getRequestType(), e.getSourceWarehouse());
         for (InventoryRequestLine line : e.getLines()) {
             BigDecimal qty = roundUpToUnitSize(convertToItemUnit(line.getQuantity(), line.getUnit(), line.getItem()), line.getItem());
             List<StockLot> lots = stockLotRepository
                     .findByItemIdAndWarehouseIdAndQtyRemainingGreaterThanOrderByReceivedDateAscCreatedAtAsc(
                             line.getItem().getId(), e.getSourceWarehouse().getId(), BigDecimal.ZERO).stream()
-                    .filter(l -> l.getReservedForRequestId() == null).toList();
+                    .filter(l -> l.getReservedForRequestId() == null)
+                    .filter(l -> !byPack || packFilterOf(line).matches(l)).toList();
             ExportCost.Result r = ExportCost.deduct(lots, qty, (lot, taken) -> {
                 stockLotRepository.save(lot);
                 StockMovement out = new StockMovement();
@@ -765,6 +837,7 @@ public class InventoryRequestService
                 stockMovementRepository.save(out);
             });
             if (r.remaining().signum() > 0) {
+                if (byPack) throw new IllegalStateException(packShortMessage(line, qty.subtract(r.remaining())));
                 throw new IllegalStateException("Không đủ tồn kho cho sản phẩm: " + line.getItem().getName()
                         + " (còn thiếu " + r.remaining() + " " + line.getUnit() + ")");
             }
@@ -870,6 +943,7 @@ public class InventoryRequestService
         InventoryRequest e = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(getEntityName(), id));
         requireNotPoolType(e.getRequestType());
+        requireNotFlowDoc(e);
         authorize(e, "UPDATE");
         if (e.getApprovalStatus() == ApprovalStatus.APPROVED) {
             throw new IllegalStateException("Phiếu đã xác nhận, không thể sửa. Hãy tạo phiếu mới nếu cần bổ sung");
@@ -892,6 +966,7 @@ public class InventoryRequestService
         InventoryRequest e = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(getEntityName(), id));
         requireNotPoolType(e.getRequestType());
+        requireNotFlowDoc(e);
         authorize(e, "APPROVE");
         requireWarehouses(e.getRequestType(), e.getSourceWarehouse() != null, e.getTargetWarehouse() != null);
         return super.approve(id);
@@ -903,6 +978,7 @@ public class InventoryRequestService
         InventoryRequest e = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(getEntityName(), id));
         requireNotPoolType(e.getRequestType());
+        requireNotFlowDoc(e);
         authorize(e, "REJECT");
         return super.reject(id, reason);
     }
@@ -913,6 +989,7 @@ public class InventoryRequestService
         InventoryRequest e = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(getEntityName(), id));
         requireNotPoolType(e.getRequestType());
+        requireNotFlowDoc(e);
         authorize(e, "UPDATE");   // 11/D7: xóa phiếu cùng mức quyền với sửa
         if (e.getApprovalStatus() == ApprovalStatus.APPROVED) {
             throw new IllegalStateException("Phiếu đã xác nhận, không thể xóa");
@@ -955,6 +1032,7 @@ public class InventoryRequestService
         scope.requireAdmin();
         InventoryRequest e = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(getEntityName(), id));
+        requireNotFlowDoc(e);
         if (e.getRequestType() != InventoryRequestType.PURCHASE || e.getApprovalStatus() != ApprovalStatus.APPROVED) {
             throw new IllegalStateException("Chỉ sửa giá sau nhận hàng cho phiếu nhập đã nhận. Phiếu chưa nhận: sửa trực tiếp phiếu");
         }
@@ -1065,6 +1143,12 @@ public class InventoryRequestService
 
     /** Specification giới hạn danh sách theo kho được gán và loại phiếu được xem. */
     private Specification<InventoryRequest> visibleSpec() {
+        Specification<InventoryRequest> notOwnScreen = (r, q, cb) -> cb.not(r.get("requestType").in(
+                InventoryRequestType.SUPPLIER_RETURN, InventoryRequestType.REPACK));
+        return notOwnScreen.and(visibleByWarehouse());
+    }
+
+    private Specification<InventoryRequest> visibleByWarehouse() {
         if (scope.isAdmin()) return (r, q, cb) -> cb.conjunction();
         boolean stock = scope.can("INVENTORY_REQUESTS", "VIEW");
         boolean adj = scope.can("STOCK_ADJUSTMENT", "VIEW");
@@ -1193,6 +1277,7 @@ public class InventoryRequestService
         InventoryRequest e = repository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(getEntityName(), id));
         requireNotPoolType(e.getRequestType());
+        requireNotFlowDoc(e);
         authorize(e, "RECEIVE");
         if (e.getRequestType() != InventoryRequestType.PURCHASE
                 || e.getApprovalStatus() != ApprovalStatus.PENDING_APPROVAL) {
@@ -1239,6 +1324,8 @@ public class InventoryRequestService
         for (UUID id : unique) {
             InventoryRequest r = byId.get(id);
             if (r == null) throw new ResourceNotFoundException(getEntityName(), id);
+            // 28/BE-3: phiếu nhiều cấp thanh toán theo quyền PURCHASE_FLOW:PAY; phiếu thường vẫn chỉ Admin
+            if (r.getFlowStatus() != null) scope.require("PURCHASE_FLOW", "PAY"); else scope.requireAdmin();
             String reason = paymentBlocker(r);
             if (reason != null) blocked.add(r.getCode() + " (" + reason + ")");
             found.add(r);
@@ -1464,6 +1551,8 @@ public class InventoryRequestService
             return;
         }
         if (lines == null) return;
+        // 28/BE-2: xuất từ kho thuộc Kho Tổng thì mỗi dòng bắt chọn quy cách (hoặc lẻ)
+        boolean khoTongSource = fromKhoTong(e.getRequestType(), e.getSourceWarehouse());
         for (int i = 0; i < lines.size(); i++) {
             InventoryRequestLineRequest lr = lines.get(i);
             InventoryRequestLine line = new InventoryRequestLine();
@@ -1480,6 +1569,11 @@ public class InventoryRequestService
                     throw new IllegalArgumentException("Quy cách đóng gói " + packaging.getCode()
                             + " không thuộc hàng " + line.getItem().getCode());
                 }
+            }
+            if (khoTongSource) {
+                String m = PackFilter.lineBlocker(line.getItem().getName(), packaging, lr.purchaseQty(),
+                        Boolean.TRUE.equals(lr.loose()), lr.quantity());
+                if (m != null) throw new IllegalStateException(m);
             }
             line.setPackaging(packaging);
             line.setPurchaseQty(lr.purchaseQty());

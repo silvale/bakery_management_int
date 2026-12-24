@@ -37,13 +37,30 @@ public class StockTransfer {
      */
     public BigDecimal move(Item item, BigDecimal qty, Warehouse source, Warehouse target, UUID fromReserved,
                            UUID holdFor, LocalDate receivedDate, String refType, UUID refId, String outNote, String inNote) {
+        return move(item, qty, source, target, fromReserved, holdFor, receivedDate, refType, refId, outNote, inNote, null);
+    }
+
+    /** 28/BE-2: như trên, thêm {@code packs} = chỉ trừ lô đúng quy cách (null = mọi lô). Lô mới chép quy cách của lô nguồn. */
+    public BigDecimal move(Item item, BigDecimal qty, Warehouse source, Warehouse target, UUID fromReserved,
+                           UUID holdFor, LocalDate receivedDate, String refType, UUID refId, String outNote, String inNote,
+                           PackFilter packs) {
+        return move(item, qty, source, target, fromReserved, holdFor, receivedDate, refType, refId, outNote, inNote, packs, null, null);
+    }
+
+    /**
+     * 28: như trên, thêm {@code fromDoc} = chỉ trừ lô đang giữ cho phiếu kho này (null = lô không giữ cho phiếu kho nào)
+     * và {@code holdForDoc} = lô mới ở kho đích được giữ cho phiếu kho này.
+     */
+    public BigDecimal move(Item item, BigDecimal qty, Warehouse source, Warehouse target, UUID fromReserved,
+                           UUID holdFor, LocalDate receivedDate, String refType, UUID refId, String outNote, String inNote,
+                           PackFilter packs, UUID fromDoc, UUID holdForDoc) {
         List<StockLot> lots = source != null
                 ? stockLotRepository.findByItemIdAndWarehouseIdAndQtyRemainingGreaterThanOrderByReceivedDateAscCreatedAtAsc(
                         item.getId(), source.getId(), BigDecimal.ZERO)
                 : stockLotRepository.findByItemIdAndQtyRemainingGreaterThanOrderByReceivedDateAscCreatedAtAsc(
                         item.getId(), BigDecimal.ZERO);
         BigDecimal remaining = qty;
-        for (StockLot lot : eligible(lots, fromReserved)) {
+        for (StockLot lot : eligible(lots, fromReserved, packs, fromDoc)) {
             if (remaining.signum() <= 0) break;
             BigDecimal deduct = remaining.min(lot.getQtyRemaining());
             lot.setQtyRemaining(lot.getQtyRemaining().subtract(deduct));
@@ -69,6 +86,9 @@ public class StockTransfer {
             in.setReceivedDate(receivedDate);
             in.setExpiryDate(lot.getExpiryDate());
             in.setReservedForRequestId(holdFor);
+            in.setReservedForDocId(holdForDoc);
+            in.setPackaging(lot.getPackaging());   // 28: số bao đi theo lô
+            if (lot.getPackaging() != null) in.setQtyReceivedPack(PackFilter.packsOf(deduct, lot.getPackaging().getQtyPerPack()));
             StockLot savedIn = stockLotRepository.save(in);
 
             StockMovement inMv = new StockMovement();
@@ -85,8 +105,21 @@ public class StockTransfer {
         return remaining.max(BigDecimal.ZERO);
     }
 
+    /** 28/BE-11: tồn "chưa giữ" (lô chung, không giữ cho phiếu SX / phiếu kho nào) đúng quy cách. Hàm thuần để unit test. */
+    public static BigDecimal freeQty(List<StockLot> lots, PackFilter packs) {
+        return eligible(lots, null, packs, null).stream().map(StockLot::getQtyRemaining).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
     /** Lô được phép trừ: đúng nhóm giữ ({@code null} = lô chung). Hàm thuần để unit test. */
-    static List<StockLot> eligible(List<StockLot> lots, UUID fromReserved) {
-        return lots.stream().filter(l -> Objects.equals(l.getReservedForRequestId(), fromReserved)).toList();
+    static List<StockLot> eligible(List<StockLot> lots, UUID fromReserved) { return eligible(lots, fromReserved, null); }
+
+    /** Thêm bộ lọc quy cách (null = không lọc). */
+    static List<StockLot> eligible(List<StockLot> lots, UUID fromReserved, PackFilter packs) { return eligible(lots, fromReserved, packs, null); }
+
+    /** Thêm nhóm giữ cho phiếu kho ({@code null} = lô không giữ cho phiếu kho nào). */
+    static List<StockLot> eligible(List<StockLot> lots, UUID fromReserved, PackFilter packs, UUID fromDoc) {
+        return lots.stream().filter(l -> Objects.equals(l.getReservedForRequestId(), fromReserved))
+                .filter(l -> Objects.equals(l.getReservedForDocId(), fromDoc))
+                .filter(l -> packs == null || packs.matches(l)).toList();
     }
 }

@@ -89,7 +89,7 @@ public class WipDocs {
             default -> throw new IllegalArgumentException("Không phải phiếu bảng tạm: " + type);
         };
         String p = prefix + "-" + LocalDate.now().format(DATE_FMT) + "-";
-        return p + String.format("%03d", requestRepository.countByCodeStartingWith(p) + 1);
+        return requestRepository.nextCode(p);
     }
 
     /**

@@ -11,4 +11,8 @@ public interface ProductionRequestRepository extends BaseRepository<ProductionRe
     List<ProductionRequest> findByProductionDate(LocalDate date);
     List<ProductionRequest> findByProductionTypeAndProductionDate(ProductionType type, LocalDate date);
     long countByCodeStartingWith(String codePrefix);
+
+    /** 28: phiếu gia công của một bộ phận trong khoảng ngày. */
+    java.util.List<ProductionRequest> findByProcessingWarehouseIdAndProductionDateBetweenOrderByProductionDateDescCreatedAtDesc(
+            java.util.UUID warehouseId, LocalDate from, LocalDate to);
 }

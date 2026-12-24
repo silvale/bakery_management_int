@@ -52,6 +52,9 @@ public class ItemResponse extends BaseResponse {
     /** Danh sách đóng gói (chỉ có giá trị với INGREDIENT) */
     private List<PackagingResponse> packagings;
 
+    /** 28/D44: quy cách đóng gói quy định; null = chưa đặt. */
+    private RepackPackaging repackPackaging;
+
     // ── Product only ──────────────────────────────────────────
     /** Hạn sử dụng (ngày kể từ ngày SX). 0 = trong ngày. null = chưa cấu hình. */
     private Integer shelfDays;
@@ -82,6 +85,9 @@ public class ItemResponse extends BaseResponse {
     // ── Recipe (Product + SemiProduct) ────────────────────────
     /** Công thức active; nếu chưa active thì là phiên bản mới nhất */
     private RecipeResponse recipe;
+
+    /** 28: {id, name, qtyPerPack} của quy cách đóng gói quy định. */
+    public record RepackPackaging(java.util.UUID id, String name, BigDecimal qtyPerPack) {}
 
     /** DTO cho 1 packaging option của item. */
     @Getter

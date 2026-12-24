@@ -238,4 +238,21 @@ class AccessScopeTest {
                 .hasMessage("Vai trò mặc định không xóa được");
         roles.beforeDelete(role("TU_TAO", false));
     }
+
+    @Test
+    void assignedOnlyFollowsPermissionAndAdminIsNeverRestricted() {   // 28/BE-1
+        scopeFor("TONG_PROCESSOR");   // khởi tạo id user/role
+        SecurityContextHolder.clearContext();
+        UUID item = UUID.randomUUID();
+        AccessScope restricted = new AccessScope(new BakeryActorResolver(),
+                stub(UserAccountRepository.class, (n, a) -> "findAssignedItemIds".equals(n) ? List.of(item) : null), null,
+                stub(UserRoleRepository.class, (n, a) -> Optional.of(role)),
+                stub(RolePermissionRepository.class, (n, a) -> List.of(new RolePermission(role.getId(), "PROCESSING", "ASSIGNED_ONLY"))));
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+                new BakeryUserPrincipal(user.getId().toString(), "u", "TONG_PROCESSOR"), null, List.of()));
+        assertThat(restricted.assignedOnly()).isTrue();
+        assertThat(restricted.assignedItemIds()).containsExactly(item);
+        assertThat(scopeFor("KITCHEN_STAFF").assignedOnly()).isFalse();          // không có quyền ASSIGNED_ONLY → thấy hết
+        assertThat(scopeFor(AccessScope.SUPER_ADMIN).assignedOnly()).isFalse();   // Admin không bị giới hạn
+    }
 }

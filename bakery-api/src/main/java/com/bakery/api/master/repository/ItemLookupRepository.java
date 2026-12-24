@@ -17,6 +17,18 @@ import org.springframework.data.repository.query.Param;
 public interface ItemLookupRepository extends BaseRepository<Item> {
     Optional<Item> findByCode(String code);
 
+    /**
+     * 28/BE-22: mã của một mặt hàng ACTIVE cùng loại có tên trùng (bỏ khoảng trắng đầu/cuối, không phân biệt hoa thường), khác {@code excludeId}.
+     * Lọc theo item_type (idx_item_type) rồi so tên; không có unique index vì dữ liệu cũ đang trùng.
+     */
+    @Query(value = "SELECT code FROM item WHERE item_type = :type AND status = 'ACTIVE' AND lower(btrim(name)) = lower(btrim(:name)) "
+            + "AND id <> :excludeId ORDER BY code LIMIT 1", nativeQuery = true)
+    Optional<String> findDuplicateNameCode(@Param("type") String type, @Param("name") String name, @Param("excludeId") UUID excludeId);
+
+    /** 28/BE-21: NCC mặc định của một danh sách nguyên liệu → [id mặt hàng, id NCC, tên NCC]. */
+    @Query("SELECT i.id, s.id, s.name FROM Ingredient i JOIN i.defaultSupplier s WHERE i.id IN :ids")
+    List<Object[]> findDefaultSuppliers(@Param("ids") Collection<UUID> ids);
+
     /** 21/BE-3: số mặt hàng thuộc nhóm hàng theo trạng thái (index idx_item_item_group). */
     long countByItemGroupIdAndStatus(UUID itemGroupId, com.bakery.framework.entity.EntityStatus status);
 

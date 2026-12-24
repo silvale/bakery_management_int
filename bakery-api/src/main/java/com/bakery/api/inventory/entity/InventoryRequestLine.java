@@ -89,6 +89,19 @@ public class InventoryRequestLine extends BaseEntity {
     @Column(name = "stock_short", nullable = false)
     private boolean stockShort;
 
+    /** 28 (REPACK): quy cách đích = quy cách đóng gói quy định của mặt hàng. */
+    @Audited(targetAuditMode = RelationTargetAuditMode.NOT_AUDITED)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "target_packaging_id")
+    private ItemPackaging targetPackaging;
+
+    /** 28 (REPACK): số bao đích dự kiến (tính lúc tạo, tính lại khi lấy hàng) và số thực làm ra. */
+    @Column(name = "planned_packs", precision = 15, scale = 4)
+    private BigDecimal plannedPacks;
+
+    @Column(name = "actual_packs", precision = 15, scale = 4)
+    private BigDecimal actualPacks;
+
     @Column(name = "sort_order")
     private Integer sortOrder;
 
