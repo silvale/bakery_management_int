@@ -34,6 +34,20 @@ public class ItemCostHelper {
     private final RecipeCostService recipeCostService;
 
     /**
+     * 29/BE-1: tính cost trong CHÍNH transaction của caller (thấy công thức vừa lưu, chưa commit). RecipeCostService đặt
+     * noRollbackFor nên lỗi không làm hỏng transaction ngoài; mọi exception vẫn được nuốt, trả empty.
+     */
+    public Optional<BigDecimal> calculateCostSameTx(UUID itemId) {
+        try {
+            RecipeCostService.CostResult result = recipeCostService.calculate(itemId);
+            return result.complete() ? Optional.of(result.totalCostPerUnit()) : Optional.empty();
+        } catch (Exception ex) {
+            log.warn("Không thể tính cost cho item {}: {}", itemId, ex.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /**
      * Tính cost trong transaction độc lập — chỉ đọc, không ghi.
      * Mọi exception đều được swallow, trả về empty nếu không tính được.
      *

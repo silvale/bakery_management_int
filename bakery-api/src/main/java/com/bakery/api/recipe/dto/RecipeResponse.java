@@ -39,4 +39,7 @@ public class RecipeResponse extends BaseResponse {
     private UUID parentRecipeId;
 
     private List<RecipeLineResponse> lines;
+
+    /** 29/BE-2: true = mức Thành phần, số lượng và sản lượng đã bị ẩn (null). */
+    private boolean qtyHidden;
 }

@@ -25,6 +25,10 @@ public interface ItemLookupRepository extends BaseRepository<Item> {
             + "AND id <> :excludeId ORDER BY code LIMIT 1", nativeQuery = true)
     Optional<String> findDuplicateNameCode(@Param("type") String type, @Param("name") String name, @Param("excludeId") UUID excludeId);
 
+    /** 29/BE-2: nhóm của các mặt hàng → [id, tên, id nhóm hoặc null], một query (khóa chính). */
+    @Query("SELECT i.id, i.name, g.id FROM Item i LEFT JOIN i.itemGroup g WHERE i.id IN :ids")
+    List<Object[]> findGroupInfo(@Param("ids") Collection<UUID> ids);
+
     /** 28/BE-21: NCC mặc định của một danh sách nguyên liệu → [id mặt hàng, id NCC, tên NCC]. */
     @Query("SELECT i.id, s.id, s.name FROM Ingredient i JOIN i.defaultSupplier s WHERE i.id IN :ids")
     List<Object[]> findDefaultSuppliers(@Param("ids") Collection<UUID> ids);
