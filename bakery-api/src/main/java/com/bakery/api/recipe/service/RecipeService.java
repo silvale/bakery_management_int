@@ -15,6 +15,7 @@ import com.bakery.api.recipe.dto.RecipeLineResponse;
 import com.bakery.api.recipe.dto.RecipeRequest;
 import com.bakery.api.recipe.dto.RecipeResponse;
 import com.bakery.api.recipe.entity.Recipe;
+import com.bakery.api.recipe.entity.RecipeLevel;
 import com.bakery.api.recipe.entity.RecipeLine;
 import com.bakery.api.recipe.repository.RecipeRepository;
 import com.bakery.framework.entity.ApprovalStatus;
@@ -32,12 +33,11 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * Quản lý công thức sản phẩm (Recipe).
  *
- * <p>Flow:
- * 1. Tạo recipe → PENDING_APPROVAL, is_active=false, version tự tăng
- * 2. Approve → APPROVED (is_active vẫn false)
- * 3. Activate → is_active=true, tự deactivate recipe cũ cùng SP,
- *    sau đó tự động tính lại {@code unit_cost} cho item liên quan.
- * 4. Clone → bản sao mới PENDING_APPROVAL, parentRecipeId = gốc, version tự tăng
+ * <p>Flow (29/BE-1: chỉ Admin ghi, không còn bước duyệt):
+ * 1. Tạo recipe → APPROVED và dùng ngay (is_active=true, version tự tăng, version cũ cùng món tắt, giá vốn tính lại)
+ * 2. Sửa → sửa trực tiếp; công thức đang dùng thì tính lại giá vốn
+ * 3. Clone → bản sao APPROVED nhưng chưa dùng, parentRecipeId = gốc, version tự tăng; Activate để dùng
+ * 4. Bản PENDING_APPROVAL cũ vẫn approve / reject được
  */
 @Slf4j
 @Service
@@ -51,6 +51,7 @@ public class RecipeService
     private final BakeryActorResolver actorResolver;
     private final RecipeCostService recipeCostService;
     private final com.bakery.api.master.repository.UnitConversionRepository unitConversionRepository;
+    private final RecipeAccess recipeAccess;
 
     // ── Framework wiring ─────────────────────────────────────────
 
@@ -75,16 +76,22 @@ public class RecipeService
 
     @Override
     protected void applyUpdate(Recipe recipe, RecipeRequest req) {
-        if (recipe.getApprovalStatus() == ApprovalStatus.APPROVED) {
-            throw new IllegalStateException("Không sửa được công thức đã duyệt. Hãy nhân bản và tạo phiên bản mới.");
-        }
+        // 29/BE-1: chỉ Admin sửa và không còn bước duyệt → sửa trực tiếp (lịch sử Envers giữ bản cũ)
         recipe.setNote(req.note());
         recipe.getLines().clear();
         applyLines(recipe, req.lines());
     }
 
+    /** Mức xem theo nhóm của món (29/BE-2): NONE → 403, Thành phần → ẩn số lượng và sản lượng. */
     @Override
     protected RecipeResponse toResponse(Recipe recipe) {
+        RecipeLevel level = recipeAccess.levelOf(recipe);
+        recipeAccess.requireReadable(level);
+        return mapToResponse(recipe, level);
+    }
+
+    /** Dựng response theo mức đã biết (ItemService đã tính mức theo nhóm của món). */
+    public RecipeResponse mapToResponse(Recipe recipe, RecipeLevel level) {
         RecipeResponse r = new RecipeResponse();
         r.applyFrom(recipe);
         r.setVersion(recipe.getVersion());
@@ -101,7 +108,15 @@ public class RecipeService
             r.setSemiProduct(new ReferenceValue(recipe.getSemiProduct().getCode(), recipe.getSemiProduct().getName()));
         }
         r.setLines(recipe.getLines().stream().map(this::toLineResponse).toList());
+        if (level != RecipeLevel.FULL) maskQuantities(r);
         return r;
+    }
+
+    /** Mức Thành phần: giữ tên nguyên liệu và đơn vị, bỏ số lượng và sản lượng. */
+    static void maskQuantities(RecipeResponse r) {
+        r.setYieldQuantity(null);
+        if (r.getLines() != null) r.getLines().forEach(l -> l.setQuantity(null));
+        r.setQtyHidden(true);
     }
 
     private RecipeLineResponse toLineResponse(RecipeLine line) {
@@ -119,6 +134,24 @@ public class RecipeService
 
     // ── Lifecycle hooks ──────────────────────────────────────────
 
+    /** 29/BE-1 (D7): Admin lưu là APPROVED; bản chờ duyệt cũ vẫn duyệt / từ chối được. */
+    @Override
+    protected boolean isAutoApprove() { return true; }
+
+    /** Công thức tạo mới dùng ngay (version cũ cùng món tắt, giá vốn tính lại) như khi Admin bấm bật dùng. */
+    @Override
+    protected void afterCreate(Recipe recipe) {
+        recipe.setApprovedAt(java.time.Instant.now());
+        recipe.setApprovedBy(actorResolver.currentUsername());
+        activate(recipe.getId());
+    }
+
+    /** Sửa công thức đang dùng: tính lại giá vốn của món theo định lượng mới. */
+    @Override
+    protected void afterUpdate(Recipe recipe) {
+        if (recipe.isActive()) recalcUnitCost(recipe);
+    }
+
     /** Auto-increment version trước khi tạo. */
     @Override
     protected void beforeCreate(Recipe recipe) {
@@ -129,6 +162,47 @@ public class RecipeService
             nextVersion = recipeRepository.maxVersionBySemiProduct(recipe.getSemiProduct().getId()) + 1;
         }
         recipe.setVersion(nextVersion);
+    }
+
+    // ── Xem theo mức (29/BE-2) ───────────────────────────────────
+
+    /** Danh sách chỉ gồm công thức của món user thấy ít nhất mức Thành phần (lọc ở truy vấn nên phân trang đúng). */
+    @Override
+    public org.springframework.data.domain.Page<RecipeResponse> findAll(
+            org.springframework.util.MultiValueMap<String, String> params, org.springframework.data.domain.Pageable pageable) {
+        var spec = com.bakery.framework.util.SpecificationBuilder.<Recipe>from(params);
+        var visible = readableSpec();
+        if (visible != null) spec = spec.and(visible);
+        return recipeRepository.findAll(spec, pageable).map(this::toResponse);
+    }
+
+    @Override
+    public List<RecipeResponse> findAll() {
+        return recipeRepository.findAllByStatus(com.bakery.framework.entity.EntityStatus.ACTIVE).stream()
+                .filter(r -> recipeAccess.levelOf(r) != RecipeLevel.NONE).map(this::toResponse).toList();
+    }
+
+    /** null = không giới hạn (Admin). Món chưa có nhóm tính là nhóm "Chưa có nhóm". */
+    private org.springframework.data.jpa.domain.Specification<Recipe> readableSpec() {
+        if (recipeAccess.isUnrestricted()) return null;
+        java.util.Set<UUID> groups = recipeAccess.readableGroupIds();
+        boolean noGroup = recipeAccess.readableNoGroup();
+        return (root, query, cb) -> {
+            var p = root.<Recipe, Item>join("product", jakarta.persistence.criteria.JoinType.LEFT);
+            var s = root.<Recipe, Item>join("semiProduct", jakarta.persistence.criteria.JoinType.LEFT);
+            var pg = p.join("itemGroup", jakarta.persistence.criteria.JoinType.LEFT);
+            var sg = s.join("itemGroup", jakarta.persistence.criteria.JoinType.LEFT);
+            List<jakarta.persistence.criteria.Predicate> ors = new java.util.ArrayList<>();
+            if (!groups.isEmpty()) {
+                ors.add(pg.get("id").in(groups));
+                ors.add(sg.get("id").in(groups));
+            }
+            if (noGroup) {
+                ors.add(cb.and(cb.isNotNull(p.get("id")), cb.isNull(pg.get("id"))));
+                ors.add(cb.and(cb.isNotNull(s.get("id")), cb.isNull(sg.get("id"))));
+            }
+            return ors.isEmpty() ? cb.disjunction() : cb.or(ors.toArray(new jakarta.persistence.criteria.Predicate[0]));
+        };
     }
 
     // ── Business actions ─────────────────────────────────────────
@@ -169,9 +243,14 @@ public class RecipeService
         recipe.setActive(true);
         Recipe saved = recipeRepository.save(recipe);
 
-        // ── Tính lại unit_cost sau khi công thức thay đổi ──────────────────────
-        // Hibernate AUTO flush sẽ push recipe state vào DB trước khi query bên dưới chạy,
-        // nên RecipeCostService sẽ đọc đúng recipe mới active.
+        recalcUnitCost(recipe);
+
+        return toResponse(saved);
+    }
+
+    /** Tính lại item.unit_cost theo công thức đang dùng; không đủ giá NL hoặc lỗi thì giữ nguyên, không chặn thao tác gọi. */
+    private void recalcUnitCost(Recipe recipe) {
+        UUID recipeId = recipe.getId();
         UUID itemId = recipe.getProduct() != null
                 ? recipe.getProduct().getId()
                 : recipe.getSemiProduct().getId();
@@ -182,24 +261,20 @@ public class RecipeService
                         .orElseThrow(() -> new ResourceNotFoundException("Item", itemId));
                 item.setUnitCost(costResult.totalCostPerUnit());
                 itemRepository.save(item);
-                log.info("Cập nhật unit_cost={} cho item '{}' sau khi activate recipe v{}",
-                        costResult.totalCostPerUnit(), item.getCode(), saved.getVersion());
+                log.info("Cập nhật unit_cost={} cho item '{}' theo công thức v{}",
+                        costResult.totalCostPerUnit(), item.getCode(), recipe.getVersion());
             } else {
-                log.warn("Không tính đủ cost cho item {} sau khi activate recipe {} " +
-                        "(một số NL chưa có giá — unit_cost giữ nguyên).", itemId, recipeId);
+                log.warn("Không tính đủ cost cho item {} theo công thức {} " +
+                        "(một số NL chưa có giá, unit_cost giữ nguyên).", itemId, recipeId);
             }
         } catch (Exception ex) {
-            // Không chặn activate nếu tính cost lỗi (e.g., missing sub-recipe)
-            log.warn("Không thể tính lại unit_cost sau khi activate recipe {}: {}",
-                    recipeId, ex.getMessage());
+            log.warn("Không thể tính lại unit_cost theo công thức {}: {}", recipeId, ex.getMessage());
         }
-
-        return toResponse(saved);
     }
 
     /**
      * Clone recipe: tạo bản sao với tất cả lines, parentRecipeId = gốc.
-     * Bản clone luôn bắt đầu từ PENDING_APPROVAL, is_active=false, version mới.
+     * Bản clone bắt đầu APPROVED, is_active=false, version mới (29/BE-1).
      */
     @Transactional
     public RecipeResponse clone(UUID sourceId) {
@@ -212,7 +287,7 @@ public class RecipeService
         clone.setNote(source.getNote());
         clone.setActive(false);
         clone.setParentRecipe(source);
-        clone.setApprovalStatus(ApprovalStatus.PENDING_APPROVAL);
+        clone.setApprovalStatus(ApprovalStatus.APPROVED);   // 29/BE-1: không còn bước duyệt; bản sao chưa dùng (active=false) tới khi bật
 
         // version tự tăng trong beforeCreate
         int nextVersion;
@@ -258,10 +333,6 @@ public class RecipeService
 
     // ── Public mapping ────────────────────────────────────────────
 
-    /** Expose mapping cho ItemService khi nhúng recipe vào ItemResponse. */
-    public RecipeResponse mapToResponse(Recipe recipe) {
-        return toResponse(recipe);
-    }
 
     // ── Private helpers ──────────────────────────────────────────
 
@@ -413,6 +484,9 @@ public class RecipeService
                     ? recipe.getProduct()
                     : recipe.getSemiProduct();
             if (parent == null) continue;
+            // 29/BE-2: chỉ liệt kê món user thấy ít nhất mức Thành phần; số lượng theo mức của từng món
+            RecipeLevel level = recipeAccess.levelOf(parent);
+            if (level == RecipeLevel.NONE) continue;
 
             String parentType = recipe.getProduct() != null ? "PRODUCT" : "SEMI_PRODUCT";
 
@@ -426,8 +500,9 @@ public class RecipeService
                         row.put("productName",    parent.getName());
                         row.put("productType",    parentType);
                         row.put("recipeVersion",  recipe.getVersion());
-                        row.put("quantity",       line.getQuantity());
+                        row.put("quantity",       level == RecipeLevel.FULL ? line.getQuantity() : null);
                         row.put("unit",           line.getUnit());
+                        row.put("qtyHidden",      level != RecipeLevel.FULL);
                         result.add(row);
                     });
         }

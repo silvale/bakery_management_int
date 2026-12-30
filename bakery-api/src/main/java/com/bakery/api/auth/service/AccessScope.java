@@ -67,9 +67,15 @@ public class AccessScope {
 
     public String currentUserId() { return actorResolver.currentUserId(); }
 
+    /** 29/BE-2: id các vai trò của user hiện tại (hiện mỗi tài khoản một vai trò; trả tập để mức công thức lấy cao nhất nếu sau này nhiều vai trò). */
+    public Set<UUID> roleIds() {
+        return load().map(UserAccount::getRole).filter(java.util.Objects::nonNull).map(r -> r.getId()).map(Set::of).orElse(Set.of());
+    }
+
     /** Quyền theo vai trò (screen:action). Admin luôn true. Cache theo request. */
     public boolean can(String screen, String action) {
         if (isAdmin()) return true;
+        if (PermissionService.adminOnly(screen, action)) return false;   // 29/BE-1
         String role = actorResolver.currentUser().getRole();
         Set<String> perms = cached(ATTR_PERMS + role, () -> userRoleRepository.findByCode(role)
                 .map(r -> rolePermissionRepository.findByIdRoleId(r.getId()).stream()
