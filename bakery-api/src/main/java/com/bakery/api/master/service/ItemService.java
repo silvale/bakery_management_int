@@ -51,6 +51,7 @@ import com.bakery.api.production.entity.ItemGroup;
 import com.bakery.api.production.repository.ItemGroupRepository;
 import com.bakery.api.recipe.dto.RecipeLineRequest;
 import com.bakery.api.recipe.entity.Recipe;
+import com.bakery.api.recipe.entity.RecipeLevel;
 import com.bakery.api.recipe.entity.RecipeLine;
 import com.bakery.api.recipe.repository.RecipeRepository;
 import com.bakery.api.recipe.service.RecipeService;
@@ -110,6 +111,7 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
     private final BakeryActorResolver actorResolver;
     private final CommandRequestRepository commandRequestRepository;
     private final com.bakery.api.auth.service.AccessScope scope;
+    private final com.bakery.api.recipe.service.RecipeAccess recipeAccess;
 
     /**
      * ThreadLocal chuyển ItemRequest xuống lifecycle hooks (afterCreate / afterUpdate).
@@ -239,7 +241,11 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
     /** Dùng cho history/diff: cùng quy tắc, không lộ BTP qua bản sửa đổi cũ. */
     @Override
     public ItemResponse mapToResponse(Object entity) {
-        if (entity instanceof Item i) requireVisible(i);
+        if (entity instanceof Item i) {
+            requireVisible(i);
+            // bản sửa đổi cũ: mức theo nhóm HIỆN TẠI của món (món chuyển sang nhóm bị ẩn thì lịch sử cũng không lộ công thức)
+            return toResponse(i, recipeAccess.levelOfItemId(i.getId()));
+        }
         return super.mapToResponse(entity);
     }
 
@@ -483,7 +489,7 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
 
     /**
      * hasRecipe=true|false: có công thức gắn (kể cả chưa kích hoạt) hay chưa. Chỉ áp khi itemType=PRODUCT|SEMI_PRODUCT
-     * và user có RECIPES:VIEW (không thì bỏ qua để không lộ sự tồn tại của công thức qua filter).
+     * và user thấy công thức của ít nhất một nhóm (29/BE-2; không thì bỏ qua để không lộ sự tồn tại của công thức qua filter).
      */
     private Specification<Item> hasRecipeSpec(String itemType, String hasRecipe) {
         if (hasRecipe == null || hasRecipe.isBlank()) return (root, query, cb) -> null;
@@ -491,7 +497,7 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
         if (!v.equals("true") && !v.equals("false")) {
             throw new IllegalArgumentException("Bộ lọc \"có công thức\" chỉ nhận true hoặc false: '" + hasRecipe + "'");
         }
-        if (itemType == null || itemType.isBlank() || resolveClass(itemType) == Ingredient.class || !scope.canViewRecipes()) {
+        if (itemType == null || itemType.isBlank() || resolveClass(itemType) == Ingredient.class || !recipeAccess.readsAny()) {
             return (root, query, cb) -> null;
         }
         boolean want = v.equals("true");
@@ -592,6 +598,11 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
 
     @Override
     protected ItemResponse toResponse(Item item) {
+        return toResponse(item, recipeAccess.levelOf(item));
+    }
+
+    /** {@code level} = mức xem công thức của user với món này (29/BE-2): NONE → recipe = null và không query. */
+    private ItemResponse toResponse(Item item, RecipeLevel level) {
         ItemResponse r = new ItemResponse();
         r.applyFrom(item);
         r.setCode(item.getCode());
@@ -599,7 +610,7 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
         r.setUnit(item.getUnit());
         r.setSplittable(item.isSplittable());
         r.setGiftWithCake(item.isGiftWithCake());
-        boolean withRecipe = scope.canViewRecipes();   // 17/D1: không có quyền → recipe = null, không query
+        boolean withRecipe = level != RecipeLevel.NONE;   // 17/D1, 29/BE-2: không thấy → recipe = null, không query
         // 11/D5: giá vốn chỉ Admin
         if (scope.canSeeCost()) {
             r.setUnitCost(item.getUnitCost());
@@ -656,7 +667,7 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
             r.setItemType("SEMI_PRODUCT");
             if (withRecipe) recipeRepository.findBySemiProductIdAndActiveTrue(item.getId())
                     .or(() -> recipeRepository.findFirstBySemiProductIdOrderByVersionDesc(item.getId()))
-                    .ifPresent(recipe -> r.setRecipe(recipeService.mapToResponse(recipe)));
+                    .ifPresent(recipe -> r.setRecipe(recipeService.mapToResponse(recipe, level)));
 
         } else if (item instanceof Product prod) {
             r.setItemType("PRODUCT");
@@ -664,7 +675,7 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
                     .ifPresent(cfg -> r.setShelfDays(cfg.getShelfDays()));
             if (withRecipe) recipeRepository.findByProductIdAndActiveTrue(item.getId())
                     .or(() -> recipeRepository.findFirstByProductIdOrderByVersionDesc(item.getId()))
-                    .ifPresent(recipe -> r.setRecipe(recipeService.mapToResponse(recipe)));
+                    .ifPresent(recipe -> r.setRecipe(recipeService.mapToResponse(recipe, level)));
             // Giá bán — lấy từ ProductMapping đầu tiên tìm thấy
             productMappingRepository.findByItemId(item.getId())
                     .stream()
@@ -678,8 +689,26 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
 
     // ── Lifecycle hooks — Recipe bundling ─────────────────────────────────────
 
-    /** Tạo Recipe (nếu có lines) cùng lúc với Item. Recipe inherits approvalStatus của Item.
-     * Đồng thời upsert ProductExpiryConfig nếu shelfDays được set. */
+    /**
+     * 29/BE-1 (D7): Admin là người duy nhất ghi mặt hàng nên lưu là có hiệu lực ngay (không còn bản chờ duyệt). Bản chờ duyệt cũ
+     * vẫn duyệt / từ chối được qua approve / reject (afterApprove giữ nguyên bên dưới).
+     */
+    @Override
+    protected boolean isAutoApprove() { return true; }
+
+    @Override
+    protected void beforeCreate(Item item) { stampApproved(item); }
+
+    @Override
+    protected void beforeUpdate(Item item) { stampApproved(item); }
+
+    private void stampApproved(Item item) {
+        item.setApprovedAt(java.time.Instant.now());
+        item.setApprovedBy(actorResolver.currentUsername());
+        item.setRejectedReason(null);
+    }
+
+    /** Tạo Recipe (nếu có lines) cùng lúc với Item, dùng ngay; đồng thời upsert ProductExpiryConfig nếu shelfDays được set. */
     @Override
     protected void afterCreate(Item item) {
         ItemRequest req = currentRequest.get();
@@ -688,27 +717,21 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
         if (item instanceof Product prod && req.shelfDays() != null) {
             upsertExpiryConfig(prod, req.shelfDays());
         }
-
-        if (!hasRecipeLines(req)) return;
-
-        if (item instanceof Product prod) {
-            int version = recipeRepository.maxVersionByProduct(prod.getId()) + 1;
-            Recipe recipe = buildProductRecipe(prod, req, version);
-            recipe.setApprovalStatus(prod.getApprovalStatus());
-            recipeRepository.save(recipe);
-        } else if (item instanceof SemiProduct sp) {
-            int version = recipeRepository.maxVersionBySemiProduct(sp.getId()) + 1;
-            Recipe recipe = buildSemiProductRecipe(sp, req, version);
-            recipe.setApprovalStatus(sp.getApprovalStatus());
-            recipeRepository.save(recipe);
+        Recipe fresh = null;
+        if (hasRecipeLines(req)) {
+            if (item instanceof Product prod) {
+                fresh = buildProductRecipe(prod, req, recipeRepository.maxVersionByProduct(prod.getId()) + 1);
+            } else if (item instanceof SemiProduct sp) {
+                fresh = buildSemiProductRecipe(sp, req, recipeRepository.maxVersionBySemiProduct(sp.getId()) + 1);
+            }
+            if (fresh != null) { fresh.setApprovalStatus(ApprovalStatus.APPROVED); recipeRepository.save(fresh); }
         }
+        settle(item, fresh);
     }
 
     /**
-     * Upsert Recipe khi Item được cập nhật:
-     * - Có bản PENDING_APPROVAL → replace lines
-     * - Không có → tạo version mới PENDING_APPROVAL
-     * Đồng thời upsert ProductExpiryConfig nếu shelfDays được set.
+     * Sửa Item: có công thức gửi lên và khác công thức đang dùng → tạo version mới, APPROVED và dùng ngay (version cũ tắt).
+     * Giống hệt công thức đang dùng thì không tạo version thừa. Đồng thời upsert ProductExpiryConfig nếu shelfDays được set.
      */
     @Override
     protected void afterUpdate(Item item) {
@@ -718,33 +741,54 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
         if (item instanceof Product prod && req.shelfDays() != null) {
             upsertExpiryConfig(prod, req.shelfDays());
         }
+        Recipe fresh = null;
+        if (hasRecipeLines(req)) {
+            if (item instanceof Product prod) {
+                if (!sameAsActive(recipeRepository.findByProductIdAndActiveTrue(prod.getId()).orElse(null), req)) {
+                    fresh = buildProductRecipe(prod, req, recipeRepository.maxVersionByProduct(prod.getId()) + 1);
+                }
+            } else if (item instanceof SemiProduct sp) {
+                if (!sameAsActive(recipeRepository.findBySemiProductIdAndActiveTrue(sp.getId()).orElse(null), req)) {
+                    fresh = buildSemiProductRecipe(sp, req, recipeRepository.maxVersionBySemiProduct(sp.getId()) + 1);
+                }
+            }
+            if (fresh != null) { fresh.setApprovalStatus(ApprovalStatus.APPROVED); recipeRepository.save(fresh); }
+        }
+        settle(item, fresh);
+    }
 
-        if (!hasRecipeLines(req)) return;
+    /** Công thức đang dùng đã giống yêu cầu (cùng ghi chú, sản lượng và từng dòng: NL, số lượng, đơn vị)? */
+    static boolean sameAsActive(Recipe cur, ItemRequest req) {
+        if (cur == null) return false;
+        if (!java.util.Objects.equals(cur.getNote(), req.recipeNote())) return false;
+        if (cur.getYieldQuantity() == null ? req.recipeYieldQuantity() != null
+                : req.recipeYieldQuantity() == null || cur.getYieldQuantity().compareTo(req.recipeYieldQuantity()) != 0) return false;
+        List<RecipeLine> have = cur.getLines().stream().sorted(java.util.Comparator.comparing(
+                l -> l.getSortOrder() == null ? 0 : l.getSortOrder())).toList();
+        List<RecipeLineRequest> want = req.recipeLines();
+        if (have.size() != want.size()) return false;
+        for (int k = 0; k < have.size(); k++) {
+            RecipeLine a = have.get(k);
+            RecipeLineRequest b = want.get(k);
+            if (!a.getItem().getId().equals(b.itemId()) || !java.util.Objects.equals(a.getUnit(), b.unit())
+                    || a.getQuantity() == null || b.quantity() == null || a.getQuantity().compareTo(b.quantity()) != 0) return false;
+        }
+        return true;
+    }
 
+    /**
+     * Sau khi lưu: dùng ngay công thức mới (nếu có) rồi tính lại giá vốn, hoặc đồng bộ giá nhập catalog cho nguyên liệu.
+     * Tính giá vốn cùng transaction (RecipeCostService không đánh dấu rollback khi lỗi) để thấy công thức vừa lưu.
+     */
+    private void settle(Item item, Recipe fresh) {
         if (item instanceof Product prod) {
-            recipeRepository
-                    .findFirstByProductIdAndApprovalStatusOrderByVersionDesc(
-                            prod.getId(), ApprovalStatus.PENDING_APPROVAL)
-                    .ifPresentOrElse(
-                            recipe -> replaceRecipeLines(recipe, req),
-                            () -> {
-                                int v = recipeRepository.maxVersionByProduct(prod.getId()) + 1;
-                                Recipe r = buildProductRecipe(prod, req, v);
-                                r.setApprovalStatus(ApprovalStatus.PENDING_APPROVAL);
-                                recipeRepository.save(r);
-                            });
+            if (fresh != null) { deactivateCurrentRecipeByProduct(prod.getId()); activateRecipe(fresh); }
+            itemCostHelper.calculateCostSameTx(item.getId()).ifPresent(prod::setUnitCost);
         } else if (item instanceof SemiProduct sp) {
-            recipeRepository
-                    .findFirstBySemiProductIdAndApprovalStatusOrderByVersionDesc(
-                            sp.getId(), ApprovalStatus.PENDING_APPROVAL)
-                    .ifPresentOrElse(
-                            recipe -> replaceRecipeLines(recipe, req),
-                            () -> {
-                                int v = recipeRepository.maxVersionBySemiProduct(sp.getId()) + 1;
-                                Recipe r = buildSemiProductRecipe(sp, req, v);
-                                r.setApprovalStatus(ApprovalStatus.PENDING_APPROVAL);
-                                recipeRepository.save(r);
-                            });
+            if (fresh != null) { deactivateCurrentRecipeBySemiProduct(sp.getId()); activateRecipe(fresh); }
+            itemCostHelper.calculateCostSameTx(item.getId()).ifPresent(sp::setUnitCost);
+        } else if (item instanceof Ingredient ing && ing.getUnitCost() != null) {
+            upsertIngredientPrice(ing);
         }
     }
 
@@ -928,6 +972,8 @@ public class ItemService extends AbstractBakeryAdminService<Item, ItemRequest, I
 
     private void activateRecipe(Recipe recipe) {
         recipe.setApprovalStatus(ApprovalStatus.APPROVED);
+        recipe.setApprovedAt(java.time.Instant.now());
+        recipe.setApprovedBy(actorResolver.currentUsername());
         recipe.setActive(true);
         recipeRepository.save(recipe);
     }

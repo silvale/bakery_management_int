@@ -122,9 +122,8 @@ public abstract class AbstractBakeryAdminService<E extends BaseEntity, REQ, RES>
         E entity = getRepository().findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(getEntityName(), id));
         applyUpdate(entity, request);
-        if (!isAutoApprove()) {
-            entity.setApprovalStatus(ApprovalStatus.PENDING_APPROVAL);
-        }
+        // 29/BE-1: resource tự duyệt thì bản đang chờ duyệt cũ cũng ra APPROVED khi Admin lưu lại
+        entity.setApprovalStatus(isAutoApprove() ? ApprovalStatus.APPROVED : ApprovalStatus.PENDING_APPROVAL);
         beforeUpdate(entity);
         E saved = getRepository().save(entity);
         afterUpdate(saved);

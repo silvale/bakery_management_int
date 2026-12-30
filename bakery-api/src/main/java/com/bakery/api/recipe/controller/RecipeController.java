@@ -71,6 +71,7 @@ public class RecipeController extends BakeryAdminResource<RecipeRequest, RecipeR
     private final ProductRepository productRepository;
     private final SemiProductRepository semiProductRepository;
     private final com.bakery.api.auth.service.AccessScope scope;
+    private final com.bakery.api.recipe.service.RecipeAccess recipeAccess;
 
     @Override
     protected BakeryAdminService<RecipeRequest, RecipeResponse> getService() {
@@ -109,6 +110,7 @@ public class RecipeController extends BakeryAdminResource<RecipeRequest, RecipeR
     @GetMapping("/cost/{itemId}")
     public RecipeCostService.CostResult calculateCost(@PathVariable UUID itemId) {
         scope.require("RECIPES", "VIEW");   // 17/BE-3: breakdown có thành phần/định lượng → cần cả quyền xem công thức
+        recipeAccess.requireFull(java.util.List.of(itemId));   // 29/BE-2: cần mức Định lượng của món
         return recipeCostService.calculate(itemId);
     }
 
@@ -120,6 +122,7 @@ public class RecipeController extends BakeryAdminResource<RecipeRequest, RecipeR
     @com.bakery.framework.security.RequirePermission(screen = "COST_PRICE", action = "UPDATE")
     @PostMapping("/cost/{itemId}/apply")
     public RecipeCostService.CostResult applyCost(@PathVariable UUID itemId) {
+        scope.requireAdmin();   // 29/BE-1: ghi giá vốn chỉ Admin
         RecipeCostService.CostResult result = recipeCostService.calculate(itemId);
         if (result.complete()) {
             itemService.saveUnitCost(itemId, result.totalCostPerUnit());
@@ -136,6 +139,7 @@ public class RecipeController extends BakeryAdminResource<RecipeRequest, RecipeR
     @com.bakery.framework.security.RequirePermission(screen = "RECIPES", action = "VIEW")
     @GetMapping("/unit-issues")
     public List<Map<String, Object>> unitIssues() {
+        scope.requireAdmin();   // 29/BE-2: chẩn đoán lộ tên nguyên liệu của mọi công thức, chỉ Admin (cũng là người sửa)
         List<Object[]> rows = service.findUnitMismatchIssues();
         return rows.stream().map(r -> {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -160,6 +164,7 @@ public class RecipeController extends BakeryAdminResource<RecipeRequest, RecipeR
     @PostMapping("/export")
     public ResponseEntity<byte[]> exportRecipes(@RequestBody List<UUID> itemIds) {
         scope.require("RECIPES", "VIEW");   // 17/BE-3: file xuất chứa công thức
+        recipeAccess.requireFull(itemIds);   // 29/BE-2: file có định lượng và chi phí → mọi món phải ở mức Định lượng
         byte[] data = recipeExportService.exportRecipes(itemIds);
         String filename = "cong-thuc-" + System.currentTimeMillis() + ".xlsx";
         return ResponseEntity.ok()
@@ -177,6 +182,7 @@ public class RecipeController extends BakeryAdminResource<RecipeRequest, RecipeR
     @com.bakery.framework.security.RequirePermission(screen = "COST_PRICE", action = "UPDATE")
     @PostMapping("/cost/apply-all")
     public Map<String, Object> applyAllCosts() {
+        scope.requireAdmin();   // 29/BE-1
         List<Item> all = Stream.concat(
                 productRepository.findAll().stream(),
                 semiProductRepository.findAll().stream()
