@@ -85,7 +85,7 @@ class AccessScopeTest {
 
     @Test
     void staffOnlySeesAssignedWarehouses() {
-        AccessScope s = scopeFor("KITCHEN_STAFF");
+        AccessScope s = scopeFor("BREAD_STAFF");
         assertThat(s.isAdmin()).isFalse();
         assertThat(s.warehouseCodes()).containsExactly("KITCHEN");
         s.assertWarehouse(kitchen);
@@ -110,7 +110,7 @@ class AccessScopeTest {
         assertThat(manager.canSeeStockOf(main)).isFalse();     // không được gán MAIN
         assertThat(manager.canSeeStockOf(null)).isFalse();
         extraActions.clear();
-        AccessScope staff = scopeFor("KITCHEN_STAFF");         // được gán KITCHEN nhưng không có APPROVE
+        AccessScope staff = scopeFor("BREAD_STAFF");         // được gán KITCHEN nhưng không có APPROVE
         assertThat(staff.canSeeStockOf(kitchen)).isFalse();
         SecurityContextHolder.clearContext();
         user.setRole(role);
@@ -121,7 +121,7 @@ class AccessScopeTest {
 
     @Test
     void priceVisibilityFollowsAssignedSuppliers() {
-        AccessScope s = scopeFor("KITCHEN_STAFF");
+        AccessScope s = scopeFor("BREAD_STAFF");
         assertThat(s.canSeePurchasePrice(cho.getId())).isTrue();
         assertThat(s.canSeePurchasePrice(hd.getId())).isFalse();
         assertThat(s.canSeePurchasePrice(null)).isFalse();     // phiếu/lô không NCC: chỉ Admin
@@ -130,7 +130,7 @@ class AccessScopeTest {
 
     @Test
     void permissionsComeFromRole() {
-        AccessScope s = scopeFor("KITCHEN_STAFF");
+        AccessScope s = scopeFor("BREAD_STAFF");
         assertThat(s.can("INVENTORY_REQUESTS", "UPDATE")).isTrue();
         assertThat(s.can("INVENTORY_REQUESTS", "UPDATE_ANY")).isFalse();
         assertThat(s.can("COST_PRICE", "VIEW")).isFalse();
@@ -139,7 +139,7 @@ class AccessScopeTest {
 
     @Test
     void recipeVisibilityFollowsPermissionNotRoleName() {   // 17/D1: vai trò không có RECIPES:VIEW → không thấy công thức/BTP
-        assertThat(scopeFor("KITCHEN_STAFF").canViewRecipes()).isFalse();
+        assertThat(scopeFor("BREAD_STAFF").canViewRecipes()).isFalse();
         SecurityContextHolder.clearContext();
         AccessScope withPerm = new AccessScope(new BakeryActorResolver(),
                 null, null,
@@ -152,7 +152,7 @@ class AccessScopeTest {
 
     @Test
     void itemTabPermissionIsIndependentOfRecipes() {   // 19/D3: ITEMS_SEMI tách khỏi RECIPES
-        scopeFor("KITCHEN_STAFF");   // khởi tạo id user/role như test 17
+        scopeFor("BREAD_STAFF");   // khởi tạo id user/role như test 17
         SecurityContextHolder.clearContext();
         AccessScope semiOnly = new AccessScope(new BakeryActorResolver(), null, null,
                 stub(UserRoleRepository.class, (n, a) -> Optional.of(role)),
@@ -202,24 +202,24 @@ class AccessScopeTest {
 
     @Test
     void defaultRolesCanChangePermissionsButAdminCannot() {
-        UserRoleService.requireCanEditPermissions(role("SHOP_STAFF", true));
+        UserRoleService.requireCanEditPermissions(role("SALES_STAFF", true));
         UserRoleService.requireCanEditPermissions(role("TU_TAO", false));
         assertThatThrownBy(() -> UserRoleService.requireCanEditPermissions(role("SUPER_ADMIN", true)))
                 .isInstanceOf(IllegalStateException.class).hasMessage("Không sửa quyền của vai trò Admin");
-        assertThat(com.bakery.api.auth.dto.UserRoleResponse.from(role("SHOP_STAFF", true)).isCanEditPermissions()).isTrue();
+        assertThat(com.bakery.api.auth.dto.UserRoleResponse.from(role("SALES_STAFF", true)).isCanEditPermissions()).isTrue();
         assertThat(com.bakery.api.auth.dto.UserRoleResponse.from(role("SUPER_ADMIN", true)).isCanEditPermissions()).isFalse();
     }
 
     @Test
     void defaultRoleRenamesButKeepsCode() {
-        UserRole r = role("SHOP_STAFF", true);
-        roles.applyUpdate(r, new com.bakery.api.auth.dto.UserRoleRequest("SHOP_STAFF", "Nhân viên bán hàng", "mô tả mới"));
+        UserRole r = role("SALES_STAFF", true);
+        roles.applyUpdate(r, new com.bakery.api.auth.dto.UserRoleRequest("SALES_STAFF", "Nhân viên bán hàng", "mô tả mới"));
         assertThat(r.getName()).isEqualTo("Nhân viên bán hàng");
         assertThat(r.getDescription()).isEqualTo("mô tả mới");
-        assertThat(r.getCode()).isEqualTo("SHOP_STAFF");
+        assertThat(r.getCode()).isEqualTo("SALES_STAFF");
         assertThatThrownBy(() -> roles.applyUpdate(r, new com.bakery.api.auth.dto.UserRoleRequest("SHOP_X", "x", null)))
                 .isInstanceOf(IllegalStateException.class).hasMessage("Không đổi mã vai trò mặc định");
-        assertThat(r.getCode()).isEqualTo("SHOP_STAFF");
+        assertThat(r.getCode()).isEqualTo("SALES_STAFF");
         UserRole custom = role("TU_TAO", false);
         roles.applyUpdate(custom, new com.bakery.api.auth.dto.UserRoleRequest("MA_MOI", "x", null));   // vai trò tự tạo: như cũ
         assertThat(custom.getCode()).isEqualTo("MA_MOI");
@@ -234,7 +234,7 @@ class AccessScopeTest {
                 .isInstanceOf(IllegalStateException.class);
         assertThat(admin.getName()).isEqualTo("Tên cũ");
         assertThatThrownBy(() -> roles.beforeDelete(admin)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> roles.beforeDelete(role("SHOP_STAFF", true))).isInstanceOf(IllegalStateException.class)
+        assertThatThrownBy(() -> roles.beforeDelete(role("SALES_STAFF", true))).isInstanceOf(IllegalStateException.class)
                 .hasMessage("Vai trò mặc định không xóa được");
         roles.beforeDelete(role("TU_TAO", false));
     }
@@ -252,7 +252,7 @@ class AccessScopeTest {
                 new BakeryUserPrincipal(user.getId().toString(), "u", "TONG_PROCESSOR"), null, List.of()));
         assertThat(restricted.assignedOnly()).isTrue();
         assertThat(restricted.assignedItemIds()).containsExactly(item);
-        assertThat(scopeFor("KITCHEN_STAFF").assignedOnly()).isFalse();          // không có quyền ASSIGNED_ONLY → thấy hết
+        assertThat(scopeFor("BREAD_STAFF").assignedOnly()).isFalse();          // không có quyền ASSIGNED_ONLY → thấy hết
         assertThat(scopeFor(AccessScope.SUPER_ADMIN).assignedOnly()).isFalse();   // Admin không bị giới hạn
     }
 }
