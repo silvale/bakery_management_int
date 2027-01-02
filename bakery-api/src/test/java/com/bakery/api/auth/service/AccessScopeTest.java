@@ -54,6 +54,11 @@ class AccessScopeTest {
         return s;
     }
 
+    /** 31/BE-2: AccessScope tự dựng cho test quyền cần tài khoản còn hoạt động. */
+    private UserAccountRepository activeUser() {
+        return stub(UserAccountRepository.class, (n, a) -> "findWithScopeById".equals(n) ? Optional.of(user) : null);
+    }
+
     private AccessScope scopeFor(String roleCode) {
         role.setId(UUID.randomUUID());
         role.setCode(roleCode);
@@ -82,6 +87,20 @@ class AccessScopeTest {
 
     @AfterEach
     void clear() { SecurityContextHolder.clearContext(); }
+
+    /** 31/BE-2: tài khoản đã xóa → không quyền, không kho, dù token còn hạn và vai trò còn dòng quyền. */
+    @Test
+    void deletedAccountHasNoPermissionNorWarehouse() {
+        AccessScope s = scopeFor("BREAD_STAFF");
+        assertThat(s.can("INVENTORY_REQUESTS", "VIEW")).isTrue();
+        assertThat(s.warehouseCodes()).containsExactly("KITCHEN");
+        user.setStatus(com.bakery.framework.entity.EntityStatus.INACTIVE);
+        AccessScope gone = scopeFor("BREAD_STAFF");
+        assertThat(gone.can("INVENTORY_REQUESTS", "VIEW")).isFalse();
+        assertThat(gone.warehouseCodes()).isEmpty();
+        assertThat(gone.priceSupplierIds()).isEmpty();
+        assertThatThrownBy(() -> gone.require("INVENTORY_REQUESTS", "VIEW")).isInstanceOf(ResponseStatusException.class);
+    }
 
     @Test
     void staffOnlySeesAssignedWarehouses() {
@@ -142,7 +161,7 @@ class AccessScopeTest {
         assertThat(scopeFor("BREAD_STAFF").canViewRecipes()).isFalse();
         SecurityContextHolder.clearContext();
         AccessScope withPerm = new AccessScope(new BakeryActorResolver(),
-                null, null,
+                activeUser(), null,
                 stub(UserRoleRepository.class, (n, a) -> Optional.of(role)),
                 stub(RolePermissionRepository.class, (n, a) -> List.of(new RolePermission(role.getId(), "RECIPES", "VIEW"))));
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
@@ -154,7 +173,7 @@ class AccessScopeTest {
     void itemTabPermissionIsIndependentOfRecipes() {   // 19/D3: ITEMS_SEMI tách khỏi RECIPES
         scopeFor("BREAD_STAFF");   // khởi tạo id user/role như test 17
         SecurityContextHolder.clearContext();
-        AccessScope semiOnly = new AccessScope(new BakeryActorResolver(), null, null,
+        AccessScope semiOnly = new AccessScope(new BakeryActorResolver(), activeUser(), null,
                 stub(UserRoleRepository.class, (n, a) -> Optional.of(role)),
                 stub(RolePermissionRepository.class, (n, a) -> List.of(
                         new RolePermission(role.getId(), "ITEMS_SEMI", "VIEW"),
@@ -245,7 +264,11 @@ class AccessScopeTest {
         SecurityContextHolder.clearContext();
         UUID item = UUID.randomUUID();
         AccessScope restricted = new AccessScope(new BakeryActorResolver(),
-                stub(UserAccountRepository.class, (n, a) -> "findAssignedItemIds".equals(n) ? List.of(item) : null), null,
+                stub(UserAccountRepository.class, (n, a) -> switch (n) {
+                    case "findAssignedItemIds" -> List.of(item);
+                    case "findWithScopeById" -> Optional.of(user);
+                    default -> null;
+                }), null,
                 stub(UserRoleRepository.class, (n, a) -> Optional.of(role)),
                 stub(RolePermissionRepository.class, (n, a) -> List.of(new RolePermission(role.getId(), "PROCESSING", "ASSIGNED_ONLY"))));
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(

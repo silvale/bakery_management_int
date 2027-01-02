@@ -28,6 +28,7 @@ public class UserAccountService extends AbstractBakeryAdminService<UserAccount, 
     private final CommandRequestRepository commandRequestRepository;
     private final BakeryActorResolver actorResolver;
     private final PasswordEncoder passwordEncoder;
+    private final com.bakery.api.auth.repository.RefreshTokenRepository refreshTokenRepository;
     private final RoleDefaultsService roleDefaults;
     private final com.bakery.api.master.repository.WarehouseRepository warehouseRepository;
     private final com.bakery.api.master.repository.SupplierRepository supplierRepository;
@@ -99,6 +100,19 @@ public class UserAccountService extends AbstractBakeryAdminService<UserAccount, 
     private java.util.List<com.bakery.api.master.entity.Supplier> findSuppliers(java.util.List<UUID> ids) {
         return ids.stream().distinct().map(id -> supplierRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Supplier", id))).toList();
+    }
+
+    /** 31/BE-2: không tự xóa chính mình; xóa xong thì mọi phiên đăng nhập của tài khoản hết hiệu lực. */
+    @Override
+    protected void beforeDelete(UserAccount e) {
+        if (e.getId() != null && e.getId().toString().equals(actorResolver.currentUserId())) {
+            throw new IllegalStateException("Không thể xóa chính tài khoản đang đăng nhập.");
+        }
+    }
+
+    @Override
+    protected void afterDelete(UUID id) {
+        refreshTokenRepository.revokeAllByUserId(id);
     }
 
     @Override

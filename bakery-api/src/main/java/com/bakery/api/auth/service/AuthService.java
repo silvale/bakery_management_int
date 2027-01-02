@@ -26,6 +26,7 @@ import com.bakery.api.auth.repository.UserAccountRepository;
 import com.bakery.framework.entity.CommandAction;
 import com.bakery.framework.entity.CommandRequest;
 import com.bakery.framework.entity.CommandStatus;
+import com.bakery.framework.entity.EntityStatus;
 import com.bakery.framework.repository.CommandRequestRepository;
 import com.bakery.framework.security.JwtTokenService;
 import com.bakery.framework.security.properties.JwtProperties;
@@ -52,10 +53,18 @@ public class AuthService {
     /**
      * Đăng nhập — trả về access token + refresh token.
      */
-    @Transactional
+    // noRollbackFor: lỗi đăng nhập vẫn phải lưu được nhật ký (31/BE-2).
+    @Transactional(noRollbackFor = IllegalArgumentException.class)
     public LoginResponse login(LoginRequest req) {
         UserAccount account = userAccountRepository.findByUsername(req.username())
                 .orElseThrow(() -> new IllegalArgumentException("Tên đăng nhập hoặc mật khẩu không đúng."));
+
+        // 31/BE-2: tài khoản đã xóa (INACTIVE) không đăng nhập được; cùng câu lỗi để không lộ tài khoản có tồn tại.
+        if (account.getStatus() != EntityStatus.ACTIVE) {
+            activityLog(CommandAction.LOGIN, req.username(), account.getId().toString(), "FAIL",
+                    "Tài khoản đã xóa: " + req.username(), CommandStatus.FAILED);
+            throw new IllegalArgumentException("Tên đăng nhập hoặc mật khẩu không đúng.");
+        }
 
         if (!passwordEncoder.matches(req.password(), account.getPasswordHash())) {
             // Log failed login attempt
@@ -99,7 +108,7 @@ public class AuthService {
     /**
      * Refresh access token bằng refresh token.
      */
-    @Transactional
+    @Transactional(noRollbackFor = IllegalArgumentException.class)   // thu hồi token rồi mới báo lỗi thì không được rollback
     public LoginResponse refresh(String refreshToken) {
         RefreshToken rt = refreshTokenRepository.findByTokenAndRevokedFalse(refreshToken)
                 .orElseThrow(() -> new IllegalArgumentException("Refresh token không hợp lệ hoặc đã hết hạn."));
@@ -112,6 +121,13 @@ public class AuthService {
 
         UserAccount account = userAccountRepository.findById(rt.getUserId())
                 .orElseThrow(() -> new IllegalArgumentException("Tài khoản không tồn tại."));
+
+        // 31/BE-2: tài khoản đã xóa → thu hồi token này, không cấp access token mới.
+        if (account.getStatus() != EntityStatus.ACTIVE) {
+            rt.setRevoked(true);
+            refreshTokenRepository.save(rt);
+            throw new IllegalArgumentException("Tài khoản đã ngừng sử dụng. Vui lòng liên hệ Admin.");
+        }
 
         String roleCode = account.getRole() != null ? account.getRole().getCode() : "USER";
         String roleName = account.getRole() != null ? account.getRole().getName() : "User";
@@ -152,6 +168,7 @@ public class AuthService {
     @Transactional(readOnly = true)
     public AuthProfile me(UUID userId) {
         UserAccount account = userAccountRepository.findWithScopeById(userId)
+                .filter(a -> a.getStatus() == EntityStatus.ACTIVE)
                 .orElseThrow(() -> new IllegalArgumentException("Tài khoản không tồn tại."));
         return profileOf(account);
     }

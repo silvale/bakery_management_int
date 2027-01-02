@@ -9,6 +9,9 @@ public interface UserAccountRepository extends BaseRepository<UserAccount> {
     Optional<UserAccount> findByUsername(String username);
     boolean existsByUsername(String username);
 
+    /** 31/BE-2: tài khoản còn hoạt động? (PK + status; JwtAuthenticationFilter gọi mỗi request có token). */
+    boolean existsByIdAndStatus(java.util.UUID id, com.bakery.framework.entity.EntityStatus status);
+
     /** User kèm kho và NCC xem giá (fetch sẵn để dùng ngoài transaction, 11). */
     @org.springframework.data.jpa.repository.Query("""
             SELECT DISTINCT u FROM UserAccount u LEFT JOIN FETCH u.warehouses LEFT JOIN FETCH u.priceSuppliers
