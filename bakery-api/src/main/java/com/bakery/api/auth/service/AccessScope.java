@@ -76,6 +76,7 @@ public class AccessScope {
     public boolean can(String screen, String action) {
         if (isAdmin()) return true;
         if (PermissionService.adminOnly(screen, action)) return false;   // 29/BE-1
+        if (load().isEmpty()) return false;   // 31/BE-2: tài khoản đã xóa / không còn → không quyền dù vai trò còn dòng quyền
         String role = actorResolver.currentUser().getRole();
         Set<String> perms = cached(ATTR_PERMS + role, () -> userRoleRepository.findByCode(role)
                 .map(r -> rolePermissionRepository.findByIdRoleId(r.getId()).stream()
@@ -248,7 +249,9 @@ public class AccessScope {
         if (p == null) return Optional.empty();
         return cached(ATTR_USER, () -> {
             try {
-                return userAccountRepository.findWithScopeById(UUID.fromString(p.getUserId()));
+                // 31/BE-2: tài khoản đã xóa coi như không có user → không quyền, không kho.
+                return userAccountRepository.findWithScopeById(UUID.fromString(p.getUserId()))
+                        .filter(u -> u.getStatus() == com.bakery.framework.entity.EntityStatus.ACTIVE);
             } catch (IllegalArgumentException e) {
                 return Optional.empty();
             }
