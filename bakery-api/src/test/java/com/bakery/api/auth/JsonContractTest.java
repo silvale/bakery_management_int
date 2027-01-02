@@ -66,7 +66,7 @@ class JsonContractTest {
 
     @Test
     void authResponsesUseIsAdmin() {
-        AuthProfile p = new AuthProfile(UUID.randomUUID(), "u", "U", new ReferenceValue("MAIN_STAFF", "NV"), true,
+        AuthProfile p = new AuthProfile(UUID.randomUUID(), "u", "U", new ReferenceValue("STORE_WH_STAFF", "NV"), true,
                 List.of(), List.of(), Map.of());
         assertThat(json(p).get("isAdmin").asBoolean()).isTrue();
         assertThat(json(p).has("admin")).isFalse();

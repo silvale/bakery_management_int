@@ -31,6 +31,7 @@ import lombok.extern.slf4j.Slf4j;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenService jwtTokenService;
+    private final com.bakery.api.auth.repository.UserAccountRepository userAccountRepository;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
@@ -46,6 +47,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 String role = claims.get("role", String.class);
 
                 if (role == null) role = "USER";
+
+                // 31/BE-2: token còn hạn nhưng tài khoản đã xóa / không còn → coi như chưa đăng nhập (401, FE đưa về màn đăng nhập).
+                // Chốt chặn duy nhất cho mọi endpoint: kiểm quyền (@RequirePermission, checkPermission) chỉ đọc vai trò trong token.
+                if (!userAccountRepository.existsByIdAndStatus(java.util.UUID.fromString(userId),
+                        com.bakery.framework.entity.EntityStatus.ACTIVE)) {
+                    log.debug("Token của tài khoản đã xóa / không tồn tại: {}", userId);
+                    chain.doFilter(request, response);
+                    return;
+                }
 
                 var principal = new BakeryUserPrincipal(userId, username, role);
                 var auth = new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities());
